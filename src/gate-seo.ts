@@ -369,7 +369,8 @@ export function findOrphanedSitemapRoutes(
   discoveredSources: ReadonlyMap<string, ReadonlySet<string>>,
   allowed: readonly string[] = [],
 ): string[] {
-  const allowedSet = new Set(allowed);
+  // Normalized like every link and sitemap path, so "/contact/" exempts "/contact".
+  const allowedSet = new Set(allowed.map(normalizePathname));
   return sitemapPaths
     .filter((route) => route !== "/" && !allowedSet.has(route))
     .filter((route) => {

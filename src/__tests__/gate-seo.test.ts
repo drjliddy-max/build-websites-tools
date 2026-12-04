@@ -53,6 +53,10 @@ test("allowedOrphanRoutes records a deliberate exception instead of failing", ()
   );
 });
 
+test("an allowedOrphanRoutes entry with a trailing slash still matches", () => {
+  assert.deepEqual(findOrphanedSitemapRoutes(["/", "/contact"], sources({}), ["/contact/"]), []);
+});
+
 test("orphans are reported in stable sorted order", () => {
   assert.deepEqual(
     findOrphanedSitemapRoutes(["/z", "/", "/a", "/m"], sources({})),

@@ -189,6 +189,15 @@ describe("gates stop the server they launched on every exit path (site-monitor#2
     assert.match(run.stderr, /gate:seo {2}FAIL: \d+ failure/);
   });
 
+  it("gate-seo orphaned sitemap route exits 1, names it, and stops the server", async () => {
+    // Pins the exit-code wiring of the v0.37.0 orphan check in main(): the unit
+    // tests cover findOrphanedSitemapRoutes(), this covers that main() counts it.
+    const run = await runGate("seo", "seo-orphan");
+    assertCleanTermination(run, 1, "gate-seo orphan");
+    assert.match(run.stdout, /✗ \/contact is in the sitemap but no other checked page links to it/);
+    assert.match(run.stderr, /gate:seo {2}FAIL: 1 failure/);
+  });
+
   it("gate-seo PASS still exits 0 and stops the server", async () => {
     const run = await runGate("seo", "pass");
     assertCleanTermination(run, 0, "gate-seo PASS");

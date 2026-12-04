@@ -8,6 +8,8 @@
  *   pass             every route passes gate-seo and gate-ada (every page carries a
  *                    footer linking all routes, so none is an orphaned sitemap route)
  *   seo-fail         /contact returns 404, so gate-seo reaches its FAIL branch
+ *   seo-orphan       /contact is linked only from itself, so gate-seo fails the
+ *                    orphaned-sitemap-route check (and only that check)
  *   seo-throw        /sitemap.xml resets the connection, so gate-seo's main() rejects
  *   ada-blocking     / carries an <img> with no alt (a blocking axe violation)
  *   ada-unreachable  /contact resets the connection (gate-ada's load-failure branch)
@@ -61,7 +63,7 @@ function page(route) {
 <p>Fixture content for the gate cleanup regression test.</p>
 ${brokenImage}
 </main>
-<footer><nav aria-label="Footer">${ROUTES.map((r) => `<a href="${r}">${r === "/" ? "Home" : r.slice(1)}</a>`).join(" ")}</nav></footer>
+<footer><nav aria-label="Footer">${ROUTES.filter((r) => !(mode === "seo-orphan" && r === "/contact" && route !== "/contact")).map((r) => `<a href="${r}">${r === "/" ? "Home" : r.slice(1)}</a>`).join(" ")}</nav></footer>
 </body>
 </html>`;
 }
