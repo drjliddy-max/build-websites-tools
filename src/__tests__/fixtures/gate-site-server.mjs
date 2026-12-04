@@ -5,7 +5,8 @@
  * gate-site-wrapper.mjs, the way next-server is the grandchild of `npm run dev`.
  *
  * GATE_SITE_MODE selects the defect it serves:
- *   pass             every route passes gate-seo and gate-ada
+ *   pass             every route passes gate-seo and gate-ada (every page carries a
+ *                    footer linking all routes, so none is an orphaned sitemap route)
  *   seo-fail         /contact returns 404, so gate-seo reaches its FAIL branch
  *   seo-throw        /sitemap.xml resets the connection, so gate-seo's main() rejects
  *   ada-blocking     / carries an <img> with no alt (a blocking axe violation)
@@ -60,6 +61,7 @@ function page(route) {
 <p>Fixture content for the gate cleanup regression test.</p>
 ${brokenImage}
 </main>
+<footer><nav aria-label="Footer">${ROUTES.map((r) => `<a href="${r}">${r === "/" ? "Home" : r.slice(1)}</a>`).join(" ")}</nav></footer>
 </body>
 </html>`;
 }

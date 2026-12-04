@@ -16,6 +16,13 @@ export interface GateConfig {
   startupTimeoutMs?: number;
   allowedOffSitemapRoutes?: string[];
   /**
+   * gate-seo: sitemap routes deliberately left with no inbound internal link
+   * from any other checked page. Every other sitemap route except "/" must be
+   * linked from at least one OTHER checked route: a sitemap-only page is a
+   * standard cause of Google's "Crawled - currently not indexed".
+   */
+  allowedOrphanRoutes?: string[];
+  /**
    * gate-ada options.
    *
    * requireBrowserMode: when true, gate-ada FAILS if Playwright's Chromium cannot
@@ -98,6 +105,7 @@ const USAGE_HINT = `gate.config.json must exist at the consuming site's repo roo
   launchCommand: optional shell command used when baseUrl is local and no server is already running
   startupTimeoutMs: optional positive integer wait time for launchCommand readiness
   allowedOffSitemapRoutes: optional array of internal same-origin paths intentionally linked but excluded from sitemap
+  allowedOrphanRoutes: optional array of sitemap paths deliberately not linked from any other checked page
   productionSeo: optional production SEO architecture gates for server-rendered HTML, health, dependency, cache, and security checks
   expectedRedirects: optional array of redirect contracts to verify during the SEO gate`;
 
@@ -273,6 +281,20 @@ export function loadGateConfig(): GateConfig {
     if (badAllowedOffSitemapRoutes.length > 0) {
       console.error(
         `✗ ${configPath}: every allowedOffSitemapRoutes entry must be a string starting with "/"; bad entries:${JSON.stringify(badAllowedOffSitemapRoutes)}`,
+      );
+      process.exit(1);
+    }
+  }
+
+  if ("allowedOrphanRoutes" in obj && obj.allowedOrphanRoutes !== undefined) {
+    if (
+      !Array.isArray(obj.allowedOrphanRoutes) ||
+      obj.allowedOrphanRoutes.some(
+        (route) => typeof route !== "string" || !route.startsWith("/"),
+      )
+    ) {
+      console.error(
+        `✗ ${configPath}: "allowedOrphanRoutes" must be an array of strings starting with "/", got ${JSON.stringify(obj.allowedOrphanRoutes)}`,
       );
       process.exit(1);
     }
@@ -471,6 +493,9 @@ export function loadGateConfig(): GateConfig {
       typeof obj.startupTimeoutMs === "number" ? obj.startupTimeoutMs : undefined,
     allowedOffSitemapRoutes: Array.isArray(obj.allowedOffSitemapRoutes)
       ? (obj.allowedOffSitemapRoutes as string[])
+      : undefined,
+    allowedOrphanRoutes: Array.isArray(obj.allowedOrphanRoutes)
+      ? (obj.allowedOrphanRoutes as string[])
       : undefined,
     ada:
       typeof obj.ada === "object" && obj.ada !== null && !Array.isArray(obj.ada)

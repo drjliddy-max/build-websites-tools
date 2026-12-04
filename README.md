@@ -100,13 +100,13 @@ Two more run the same gates: [bwt-sample-site](https://github.com/drjliddy-max/b
      them fails the build. Version history elsewhere in this file is exempt. -->
 
 ```bash
-npm install --save-dev "github:drjliddy-max/build-websites-tools#v0.36.0"
+npm install --save-dev "github:drjliddy-max/build-websites-tools#v0.37.0"
 ```
 
 ```jsonc
 // package.json
 "devDependencies": {
-  "build-websites-tools": "github:drjliddy-max/build-websites-tools#v0.36.0"
+  "build-websites-tools": "github:drjliddy-max/build-websites-tools#v0.37.0"
 }
 ```
 
@@ -334,6 +334,7 @@ That's what [Site Clinic](https://siteclinic.io) does. The gates are free; the o
 | `launchCommand` | no | `string` | Command to start the local server. If set, the gate runs it and waits for `baseUrl` to respond. |
 | `startupTimeoutMs` | no | `number` | How long to wait for `launchCommand` to come up. Default 30000. |
 | `allowedOffSitemapRoutes` | no | `string[]` | Internal same-origin paths intentionally linked but excluded from the sitemap (for example a thank-you page). |
+| `allowedOrphanRoutes` | no | `string[]` | Sitemap paths deliberately left with no inbound link from any other checked page. Since v0.37.0 `gate-seo` fails every other sitemap route except `/` that no other checked page links to (a self-link does not count). |
 | `productionSeo` | no | `object` | Optional production architecture gates (server-rendered HTML, health paths, cache, security headers). |
 | `aiInstrumentation` | no | `object` | Optional AI instrumentation config (per-bot rules, ingestion endpoint path, GA4 consent-gated declaration). |
 | `aiInstrumentation.checks` | no | `object` | Per-dimension opt-outs. Keys: `ga4`, `llmsTxt`, `robotsAiPolicy`, `jsonLd`. Set a key to `false` to skip the named check. Surfaces in the gate output as a declared exception rather than a silent skip. Use for sites that deliberately ship no analytics, or that serve one of the AI Instrumentation Contract surfaces under a different mechanism the gate cannot detect. |
