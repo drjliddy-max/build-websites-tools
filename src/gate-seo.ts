@@ -347,6 +347,43 @@ async function checkRoute(route: string, baseUrl: string, config: GateConfig): P
   }
 }
 
+/**
+ * Sitemap routes that no OTHER checked page links to.
+ *
+ * WHY: the internal-link check above runs one way only (every linked path must
+ * be in the sitemap). The reverse was unchecked, so a page could sit in the
+ * sitemap with no inbound <a href> at all. daily-rise.com/contact did exactly
+ * that: its only reference was its own canonical tag, it drew zero search
+ * impressions for 91 days, and Google's page-indexing report carried it in
+ * "Crawled - currently not indexed" (2026-11-29). A sitemap is a discovery
+ * hint, not a ranking signal; internal links are how a page earns importance.
+ *
+ * Rules: "/" is exempt (it is the entry point). A self-link does not count.
+ * `allowed` lists routes deliberately left unlinked (recorded, not silent).
+ * Only links found on checked routes count, i.e. configured + sitemap routes;
+ * a link from an off-sitemap noindex page is not counted, because it does not
+ * pass importance to an indexable page in a way this gate can vouch for.
+ */
+export function findOrphanedSitemapRoutes(
+  sitemapPaths: readonly string[],
+  discoveredSources: ReadonlyMap<string, ReadonlySet<string>>,
+  allowed: readonly string[] = [],
+): string[] {
+  // Normalized like every link and sitemap path, so "/contact/" exempts "/contact".
+  const allowedSet = new Set(allowed.map(normalizePathname));
+  return sitemapPaths
+    .filter((route) => route !== "/" && !allowedSet.has(route))
+    .filter((route) => {
+      const sources = discoveredSources.get(route);
+      if (!sources) return true;
+      for (const source of sources) {
+        if (source !== route) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.localeCompare(b, "en"));
+}
+
 async function main() {
   const config = loadGateConfig();
   const { routes, baseUrl } = config;
@@ -688,6 +725,24 @@ async function main() {
         console.log(`    ✗ ${failure}`);
       }
       totalFailures += internalLinkFailures.length;
+    } else {
+      console.log(" ✓");
+    }
+
+    process.stdout.write(`gate:seo  sitemap routes have an inbound internal link  …`);
+    const orphanedRoutes = findOrphanedSitemapRoutes(
+      sitemapPaths,
+      discoveredSources,
+      config.allowedOrphanRoutes ?? [],
+    );
+    if (orphanedRoutes.length > 0) {
+      console.log(` ✗ ${orphanedRoutes.length} orphaned sitemap route(s)`);
+      for (const route of orphanedRoutes) {
+        console.log(
+          `    ✗ ${route} is in the sitemap but no other checked page links to it (link it, or list it in allowedOrphanRoutes)`,
+        );
+      }
+      totalFailures += orphanedRoutes.length;
     } else {
       console.log(" ✓");
     }

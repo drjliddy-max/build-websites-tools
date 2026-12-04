@@ -4,6 +4,19 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-03
+
+**BREAKING for any consumer with an orphaned sitemap route.** Measured on production 2026-12-03 across all eight consumers: two are exposed, adaauditreport-web (`/success-stories`) and daily-rise (`/contact`, fixed in daily-rise on the same day). The other six have zero orphans.
+
+- `gate-seo`: new check, "sitemap routes have an inbound internal link". Every sitemap route except `/` must be linked by `<a href>` from at least one OTHER checked page (configured + sitemap routes); a self-link does not count.
+  - `why`: the internal-link check only ran one way: a linked page missing from the sitemap failed, but a sitemap page with no link to it passed. daily-rise.com/contact sat in the sitemap with only its own canonical pointing at it, drew zero search impressions for 91 days (2026-09-02 to 2026-12-01), and Google's page-indexing report (2026-11-29) showed 21 "Crawled - currently not indexed" for the site. A sitemap entry is a discovery hint; internal links are how a page earns importance.
+  - `config`: optional `allowedOrphanRoutes` (`string[]`, each starting with `/`) records a deliberate exception instead of failing.
+  - `migration`: link the page from a page that is already linked (a footer works), or list it in `allowedOrphanRoutes`. Failure output names each orphan.
+  - `config`: `allowedOrphanRoutes` entries are normalized like every link and sitemap path, so `/contact/` exempts `/contact`.
+  - `tests`: `src/__tests__/gate-seo.test.ts` (7 cases, against the exported `findOrphanedSitemapRoutes`); neutering the helper fails 4 of them. `gate-cleanup-on-exit.test.ts` gains a real-binary `seo-orphan` fixture mode (`/contact` linked only from itself): the gate exits 1 with exactly one failure naming `/contact`, and removing the failure count in `main()` fails that test.
+  - `known limits` (independent review, not changed): links are credited only when same-origin with the gate's `baseUrl`, so a page linked solely by absolute production URLs reads as orphaned under a localhost `baseUrl` (no consumer has such a page today, measured 2026-12-03); pages in `allowedOffSitemapRoutes` are not fetched, so their links do not count; if a route's HTML fails to load, routes linked only from it are also reported (the gate is already failing).
+  - Consumers get this only by advancing their pin.
+
 ## [0.36.0] - 2026-11-16
 
 - `blog-writer`: provider failures now name their cause. A hosted response that says the account has no usable credit (HTTP 402 `billing_error`, or HTTP 400 whose message says the credit balance is too low) fails with `PROVIDER_UNFUNDED`: one call, no repair retries, route outcome `hosted:unfunded`, and the run's failure reason starts with `PROVIDER_UNFUNDED:`. A local model server that does not answer (for example a GitHub-hosted runner with no Ollama) is `local:unreachable` with code `LOCAL_MODEL_UNREACHABLE`; a timeout abort is not reclassified.
