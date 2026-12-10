@@ -31,6 +31,7 @@ import {
   resolveStandard,
   stem,
   codeRanges,
+  visibleText,
 } from "../editorialStandard.js";
 
 const SITE = {
@@ -451,6 +452,17 @@ test("R02/R03 links: every non-accepted link form is refused as link-form (locke
     ["Contact help@rival.x for pricing.", ["link-form"]],
     // R05: a CR inside a label is a line ending, so the link spans two lines and is not accepted.
     ["[Line1\rLine2](/guide)", ["link-form"]],
+    // R06: an angle-bracket autolink may contain an accepted-link shape; it outranks the inline link.
+    ["<javascript:alert(1)//[](/ok)>", ["link-form"]],
+    ["<javascript:alert(1)//![](/ok)>", ["link-form"]],
+    ["<mailto:sales[](/ok)@rival.example>", ["link-form"]],
+    ["<mailto:sales%40rival.example?[](/ok)>", ["link-form"]],
+    ["<tel:+15551234567#[](/ok)>", ["link-form"]],
+    ["<data:text/html;base64,PGh0bWw+[](/ok)>", ["link-form"]],
+    ["<http:rival.example/[](/ok)>", ["link-form"]],
+    // R06: pandoc's GFM reader links "www." after "." or "-".
+    [".www.rival.example/promo?utm_source=blog", ["link-form"]],
+    ["-www.rival.example/promo?utm_source=blog", ["link-form"]],
     ["[Rule](https://records.gov/a&amp;b)", []],
     ["[Rule](https://records.gov/x)", []],
     ["![Chart](/images/chart.png)", []],
@@ -699,11 +711,21 @@ test("R03 timing: pathological link punctuation is checked in linear time", () =
     return ms;
   };
   assert.ok(best("<".repeat(8192)) < 10, "8,192 '<' under 10 ms");
-  for (const unit of ["<", "[", "](", "<a", "[x](", "href=", "`", "``x`", "```\n", "`a`\n\n"]) {
+  // R06: long runs with no delimiter ("a", "a-") and an e-mail local part that never finds a host.
+  for (const unit of ["<", "[", "](", "<a", "[x](", "href=", "`", "``x`", "```\n", "`a`\n\n", "a", "a-", "_."]) {
     const small = best(unit.repeat(Math.ceil(8192 / unit.length)));
     const large = best(unit.repeat(Math.ceil(32768 / unit.length)));
     // Four times the input: linear stays near 4x; quadratic would be near 16x.
     assert.ok(large < Math.max(small * 10, 5), `${unit}: ${small.toFixed(2)} ms -> ${large.toFixed(2)} ms`);
+  }
+  // R06: the CHANGELOG bound holds at the scan cap on the runs that were quadratic.
+  for (const body of ["a".repeat(200_000), "a-".repeat(100_000), `a@${"_.".repeat(99_998)}_`]) {
+    assert.ok(best(body) < 250, `${body.slice(0, 4)}... at ${body.length} chars`);
+    for (const fn of [parseLinks, visibleText]) {
+      const t = performance.now();
+      fn(body);
+      assert.ok(performance.now() - t < 100, `${fn.name} on ${body.slice(0, 4)}...`);
+    }
   }
 });
 

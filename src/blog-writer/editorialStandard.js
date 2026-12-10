@@ -46,6 +46,8 @@
  *     sure it is code. Code it cannot place (a fence in a list item or block quote, a span across
  *     lines, anything after a "<" that can open markup) is checked as prose, so an example there
  *     is refused as link-form even though a renderer would show it as code.
+ *   - An e-mail address with a non-ASCII local part ("ü@host") is not detected. cmark-gfm does not
+ *     link it; pandoc's GFM reader does (R06 of PR #70, recorded under the closure rule).
  */
 
 export const DEFAULT_MAX_PROMOTIONAL_SHARE = 0.25;
@@ -200,8 +202,12 @@ const RESIDUAL_LINK_FORMS = [
   // "_www.host" is an italic GFM autolink, so "_" does not hide "www." (R04 of PR #70, second review).
   // GFM extended autolinks accept "_" and "-" in domain labels, and an e-mail autolink's last label
   // may be one character or end in a digit, so neither is required to look like a real host (R05).
-  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9.-])www\.[a-z0-9_-]/i],
-  ["e-mail address", /[a-z0-9._%+-]+@[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.[a-z0-9_-]*[a-z0-9]/i],
+  // Linear on any input (R06): the scheme is capped at CommonMark's 32 characters and the e-mail local
+  // part starts only where its run starts, so no run is rescanned from every position. An unanchored
+  // match still finds the same forms. "." and "-" before "www." do not hide it: pandoc's GFM reader
+  // links ".www." and "-www." (R06).
+  ["bare URL", /[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![a-z0-9])www\.[a-z0-9_-]/i],
+  ["e-mail address", /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.[a-z0-9_-]*[a-z0-9]/i],
 ];
 
 /**
@@ -379,9 +385,14 @@ export function parseLinks(body) {
     from = e;
   }
   outsideCode += residue.slice(from);
+  // An angle-bracket autolink outranks an inline link in CommonMark and may contain "[", "]", "(" and
+  // ")", so "<javascript:x//[](/ok)>" is one autolink. It is read from the text with only code
+  // blanked, before accepted links are blanked into spaces that would split it (R06 of PR #70).
+  const textOutsideCode = withoutCode(text);
   for (const [form, re, inCode] of RESIDUAL_LINK_FORMS) {
     // Entity-decoded too: "https&#58;//host" can still be auto-linked by a renderer.
-    const decoded = decodeEntities(inCode ? residue : outsideCode);
+    const source = form === "angle-bracket autolink" ? textOutsideCode : inCode ? residue : outsideCode;
+    const decoded = decodeEntities(source);
     const m = re.exec(decoded);
     if (m) refused.push({ form, sample: decoded.slice(Math.max(0, m.index - 20), m.index + 40).replace(/\s+/g, " ").trim() });
   }
@@ -401,7 +412,7 @@ export function visibleText(text) {
     .replace(/^.*\]:.*(?:\n[ \t]+\S.*)?$/gm, " ")
     .replace(/\]\([^)\n]*\)?/g, "]")
     .replace(/<[^<>]*>/g, " ")
-    .replace(/\b(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s)<>"'\]]+/gi, " ")
+    .replace(/\b(?:[a-z][a-z0-9+.-]{0,31}:)?\/\/[^\s)<>"'\]]+/gi, " ")
     .replace(/(?<![a-z0-9.-])www\.[^\s)<>"'\]]+/gi, " ");
 }
 
