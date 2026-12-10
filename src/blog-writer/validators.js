@@ -16,6 +16,7 @@
  * any issue as fatal before queue admission.
  */
 
+import { checkEditorialStandard } from "./editorialStandard.js";
 export const TITLE_MIN = 20;
 export const TITLE_MAX = 70;
 export const META_MIN = 70;
@@ -204,6 +205,12 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
       ));
     }
   }
+
+  // ── editorial standard ───────────────────────────────────────────────────
+  // Reader value before promotion: title delivered by the body, an informative
+  // opening, proportionate promotion, clean and permitted links. Per-site
+  // thresholds live in contentContext.editorialStandard; see editorialStandard.js.
+  issues.push(...checkEditorialStandard({ article, site }));
 
   return { ok: issues.length === 0, issues };
 }

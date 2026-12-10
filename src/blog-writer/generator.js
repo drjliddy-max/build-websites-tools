@@ -135,6 +135,11 @@ export function isUnfundedResponse(status, body) {
  * Build the instruction from the site's registered context. Nothing here is
  * site-coded: every site-specific value arrives through `site`.
  */
+function citationLine(std) {
+  if (!std?.citationHosts?.length) return null;
+  return `- external links may point only to: ${std.citationHosts.join(", ")}`;
+}
+
 export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence, history, constraints, plannedTopic = null }) {
   const ctx = site.contentContext;
   const prohibited = [...new Set([...(ctx.prohibitedTerms ?? [])])];
@@ -165,6 +170,15 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
       : null,
     "- forbidden everywhere: cure, cures, guarantee, guaranteed, miracle, clinically proven, FDA approved",
     "- make no claim you cannot support; do not invent statistics, studies, names, or outcomes",
+    "",
+    "READER VALUE. These are checked; an article that reads like an advertisement is rejected:",
+    "- deliver exactly what the title promises; every important word of the title must be covered in the body",
+    "- write for a reader who will never buy anything here: the article must be useful on its own",
+    "- open with the answer or the key information, not with the site, the business or a call to action",
+    `- mention ${site.name ?? site.domain} or its services at most briefly, near the end; most paragraphs must not mention it at all`,
+    "- cite authoritative primary sources for facts and figures where they exist",
+    "- links carry no tracking parameters (utm_*, gclid, fbclid) and never point to competitors",
+    citationLine(ctx.editorialStandard),
     "",
     history.titles.length
       ? `ALREADY PUBLISHED. Do not repeat or near-duplicate these topics:\n${history.titles.map((t) => `- ${t}`).join("\n")}`
@@ -228,6 +242,21 @@ export const CORRECTION_INSTRUCTIONS = {
   "duplicate-title": () => "DUPLICATE: that title is already published. Choose a different angle.",
   "duplicate-slug": () => "DUPLICATE: that slug is already published. Choose a different angle.",
   "placeholder-residue": () => "PLACEHOLDER: remove template or model residue and write the real text.",
+  "title-promise": (issue) =>
+    `TITLE PROMISE: the body never covers ${[].concat(issue.detail ?? []).join(", ")}, which the title names. ` +
+    "Either explain those things substantively in the body or retitle to what the body actually covers.",
+  "promotional-opening": () =>
+    "OPENING: the first paragraph promotes the site. Rewrite it to give the reader the answer or the " +
+    "key information the title promises. Move any mention of the site to a brief closing note.",
+  "promotional-share": (issue) =>
+    `PROMOTION: ${issue.detail?.promotional ?? "too many"} of ${issue.detail?.paragraphs ?? "the"} paragraphs ` +
+    "promote the site. Replace promotional sentences with useful information for someone who will " +
+    "never buy; keep at most one brief mention near the end.",
+  "tracking-link": (issue) => `LINKS: remove tracking parameters from ${issue.detail}.`,
+  "competitor-link": (issue) => `LINKS: remove the link to ${issue.detail}; it is a competitor.`,
+  "citation-host": (issue) =>
+    `SOURCES: the link to ${issue.detail} is not an allowed source for this site. Cite an allowed ` +
+    "authoritative source instead, or remove the link.",
 };
 
 /**

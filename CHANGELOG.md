@@ -4,6 +4,25 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-10
+
+**BREAKING for generated articles only** (published posts are never re-checked). `validateArticle` now applies a reader-first editorial standard to every newly generated article on every site, with per-site configuration. A failing article goes through the existing correction pass; one that still fails is not published, so a lane's cadence can slip until its config fits its voice.
+
+- `blog-writer`: new module `editorialStandard.js`, called from `validateArticle`. Six new issue codes:
+  - `title-promise`: the BODY must cover the title's terms (6-letter stems, plurals and hyphens normalized). It fails below `minTitleCoverage` (default 0.6) and only when at least two title words are missing. The old topic-drift check read title + meta + body together, so a term that appeared only in the title passed.
+  - `promotional-opening`: the first paragraph names the site's brand or carries a call to action.
+  - `promotional-share`: more than `maxPromotionalShare` (default 0.25) of body paragraphs name the brand or carry a call to action.
+  - `tracking-link`: a link carries `utm_*`, `gclid`, `fbclid` or a similar tracking parameter.
+  - `competitor-link`: a link points at a host in `competitorHosts`.
+  - `citation-host`: an external link points outside `citationHosts`. Applies only when the site declares `citationHosts`; the site's own host is always allowed.
+  - `why`: on 2026-12-10 a client reviewer denied a generated draft whose opening and half of its paragraphs promoted the site, then approved a reader-first rewrite of the same topic (15 paragraphs, none promotional). The owner directed that a lesson learned on one site applies to every site's blog. The incident text is not reproduced here because this repository is public. The tests pin the measured shapes with neutral synthetic text.
+  - `config`: optional `contentContext.editorialStandard` in `site.config.json`: `brandTerms` (default: the domain stem, matched with or without spaces and hyphens), `maxPromotionalShare`, `allowPromotionalOpening`, `minTitleCoverage`, `citationHosts`, `competitorHosts`. `validateRegistration` rejects malformed values.
+  - `generator`: the prompt gains a READER VALUE block (deliver the title's promise, write for a reader who will never buy, open with the answer, mention the site briefly near the end, cite primary sources, no tracking parameters or competitor links), and each new code has a correction instruction.
+  - `calibration`: run in report-only mode on 2026-12-10 over the 178 published posts of the seven shared-engine sites. 6 are flagged. Three are name-disambiguation pages on one site whose purpose is to identify the official site; they stay as published. Three name topics in their titles that the body never mentions. Before the two-missing-words rule and the plural and hyphen fixes, 12 were flagged.
+  - `migration`: advance the pin. If the site's normal voice names the brand often (a personal-brand site, a book site), set `brandTerms` to the terms that actually read as promotion, or raise `maxPromotionalShare`. Set `citationHosts` only on sites where every factual claim needs a primary source (tax, legal, medical).
+  - `tests`: `src/blog-writer/__tests__/editorialStandard.test.mjs` (14 cases, neutral synthetic subject); replacing `checkEditorialStandard` with a no-op fails the 3 that expect a violation. Full blog-writer suite: 284 pass, 0 fail; `npm run typecheck` clean.
+  - Consumers get this only by advancing their pin.
+
 ## [0.37.0] - 2026-12-03
 
 **BREAKING for any consumer with an orphaned sitemap route.** Measured on production 2026-12-03 across all eight consumers: two are exposed, adaauditreport-web (`/success-stories`) and daily-rise (`/contact`, fixed in daily-rise on the same day). The other six have zero orphans.
