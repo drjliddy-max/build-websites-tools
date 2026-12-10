@@ -60,12 +60,20 @@ const CTA_PATTERN =
   /\b(?:sign up|buy now|order now|shop now|contact us|call us|free trial|get started today|book (?:a|an|your) (?:appointment|consultation|call|demo|session)|schedule (?:a|an|your) (?:appointment|consultation|call|demo)|our (?:services?|products?|platform|team can)|we offer)\b/i;
 
 /**
- * A brand mention promotes only alongside a selling cue in the same sentence: the reader addressed
- * ("you", "your"), the site speaking ("we", "our"), an offer verb, commercial vocabulary or a
- * credential claim. "Avery Quill published the first edition in 1990" is attribution, not promotion.
+ * A brand mention promotes only alongside a selling cue in the same sentence: the site speaking
+ * ("we", "our"), commercial vocabulary or a credential claim (SELLING_CUE), or the brand as the
+ * subject of an offer or benefit verb (OFFER_VERB, matched within a few words after the brand).
+ * Ordinary nouns and the reader addressed are not cues (independent review R02 of PR #70):
+ * "In 1990, Avery Quill published a directory of public services" and "You can find the index in
+ * The Cedar Manual" are attribution, not promotion.
  */
 const SELLING_CUE =
-  /\b(?:you|your|we|our|us|offers?|provides?|helps?|lets|makes it|handles?|simplif(?:y|ies)|saves?|services?|platform|software|solutions?|pricing|prices?|plans?|discounts?|free|trial|customers?|clients?|licensed|certified|trusted|leading|award-winning|affordable|top-rated)\b/i;
+  /\b(?:we|our|ours|pricing|discounts?|free (?:trial|consultation|quote|estimate)|customers|licensed|certified|trusted|leading|award-winning|affordable|top-rated|best-in-class)\b/i;
+const OFFER_VERB =
+  /^[\s,'’a-z-]{0,40}?\b(?:offers?|provides?|helps?|lets you|makes it (?:easy|simple)|handles?|simplif(?:y|ies)|saves? you|can help|will help|is here to)\b/i;
+
+/** A call to action under a negation is a warning ("Never sign up before checking"), not selling. */
+const NEGATION_BEFORE = /\b(?:never|not|don't|do not|avoid|without|before you)\s+(?:[a-z'’]+\s+){0,2}$/i;
 
 /** Any utm_* parameter, plus the click identifiers ad and mail platforms append. */
 const TRACKING_PARAM = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|_hsenc|_hsmi|yclid|igshid)$/i;
@@ -129,26 +137,70 @@ export function paragraphsOf(body) {
     .filter((p) => p && !/^#{1,6}\s/.test(p));
 }
 
-/** Prose without link targets, so a URL on the site's own domain is not a brand mention. */
-function proseOf(paragraph) {
-  return paragraph
-    .replace(/\]\([^)]*\)/g, "]")
-    .replace(/\bhref\s*=\s*["'][^"']*["']/gi, "")
+/** A Markdown reference definition: "[label]: destination". */
+const REFERENCE_DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)>?.*$/gm;
+
+/**
+ * Reader-visible text: no link destinations (inline, reference definitions, href attributes, bare
+ * URLs) and no HTML tags. A URL on the site's own domain is not a brand mention, and a title word
+ * hidden in a link target ("/tax/law") does not cover the title (R02 of PR #70).
+ */
+export function visibleText(text) {
+  return String(text)
+    .replace(REFERENCE_DEFINITION, " ")
+    .replace(/\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+["'][^"']*["'])?\s*\)/g, "]")
+    .replace(/<[^>]*>/g, " ")
     .replace(/\b(?:https?:)?\/\/[^\s)<>"'\]]+/gi, " ");
 }
 
-/** Quoted text is reported speech ("the ad said 'buy now'"), not the article selling. */
+/**
+ * Quoted text is reported speech ("the ad said 'buy now'"), not the article selling. A single quote
+ * opens only after a non-letter and closes only before one, so "don't" and "it's" are not quotes.
+ */
 function unquoted(text) {
-  return text.replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
+  return text.replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![a-z0-9])'[^'\n]+'(?![a-z0-9])/gi, " ");
+}
+
+function sellsInSentence(sentence) {
+  for (const m of sentence.matchAll(new RegExp(CTA_PATTERN.source, "gi"))) {
+    if (!NEGATION_BEFORE.test(sentence.slice(0, m.index))) return true;
+  }
+  return false;
+}
+
+function brandSells(sentence, brandPatterns) {
+  for (const re of brandPatterns) {
+    const m = new RegExp(re.source, "gi");
+    for (const hit of sentence.matchAll(m)) {
+      if (SELLING_CUE.test(sentence) || OFFER_VERB.test(sentence.slice(hit.index + hit[0].length))) return true;
+    }
+  }
+  return false;
 }
 
 export function isPromotional(paragraph, brandPatterns) {
-  const prose = proseOf(paragraph);
-  if (CTA_PATTERN.test(unquoted(prose))) return true;
-  if (brandPatterns.length === 0) return false;
-  return prose
-    .split(/(?<=[.!?])\s+/)
-    .some((sentence) => brandPatterns.some((re) => re.test(sentence)) && SELLING_CUE.test(unquoted(sentence)));
+  const sentences = unquoted(visibleText(paragraph)).split(/(?<=[.!?])\s+/);
+  return sentences.some((s) => sellsInSentence(s) || (brandPatterns.length > 0 && brandSells(s, brandPatterns)));
+}
+
+/**
+ * Reduce a word to a comparison stem by removing one common ending, so "taxes"/"tax",
+ * "policies"/"policy", "filing"/"file" and "violations"/"violation" compare equal while
+ * "contractual"/"contractor", "constraints"/"construction", "costume"/"cost" and
+ * "cheated"/"heat" do not. Both the title word and each body word go through the same function,
+ * and the comparison is equality, never a prefix (R02 of PR #70 reproduced six-letter prefix
+ * matches between unrelated words).
+ */
+const ENDINGS = ["ations", "ation", "ments", "ment", "ings", "ing", "ions", "ion", "ies", "ers", "er", "ed", "es", "ly", "y", "e", "s"];
+export function stem(word) {
+  let w = String(word).toLowerCase().replace(/['’]s$/, "").replace(/['’-]/g, "");
+  for (const end of ENDINGS) {
+    if (w.endsWith(end) && w.length - end.length >= 3 && !(end === "s" && /(?:ss|us|is)$/.test(w))) {
+      w = w.slice(0, -end.length);
+      break;
+    }
+  }
+  return w;
 }
 
 function titleTerms(title) {
@@ -162,35 +214,48 @@ function titleTerms(title) {
 }
 
 /**
- * A title term is covered when the body contains it as a word: hyphenated parts may be joined by a
- * hyphen, a space or nothing ("x-ray", "x ray", "xray"); the last part may carry a plural or other
- * common ending ("hotels"/"hotel", "filing"/"file"); a long last part matches on its first six
- * letters ("violations"/"violation"). Matching starts at a word boundary, so "heat" is not found in
- * "cheated" and "cost" is not found in "costume".
+ * The stems a body offers for title coverage: every visible word, plus every run of two or three
+ * consecutive words joined, so a hyphenated title term ("x-ray", "e-commerce") is covered by
+ * "x ray", "x-ray", "xray" or "ecommerce".
  */
-export function termPattern(term) {
-  const parts = term.split("-").filter(Boolean);
-  let last = parts.pop() ?? "";
-  if (/(?:ses|xes|ches|shes)$/.test(last) && last.length > 5) last = last.slice(0, -2);
-  else if (/ing$/.test(last) && last.length > 5) last = last.slice(0, -3);
-  else if (/[^s]s$/.test(last) && last.length > 3) last = last.slice(0, -1);
-  const tail = last.length > 6
-    ? `${escapeRegExp(last.slice(0, 6))}[a-z0-9]*`
-    : `${escapeRegExp(last)}(?:s|es|e|ed|d|ing|er|ers|ly|'s)?`;
-  const head = parts.map(escapeRegExp).join("[\\s-]?");
-  return new RegExp(`\\b${head ? `${head}[\\s-]?` : ""}${tail}\\b`, "i");
+export function bodyStems(body) {
+  const words = visibleText(body).toLowerCase().replace(/’/g, "'").split(/[^a-z0-9']+/).map((w) => w.replace(/^'+|'+$/g, "")).filter(Boolean);
+  const stems = new Set();
+  for (let i = 0; i < words.length; i++) {
+    for (let n = 1; n <= 3 && i + n <= words.length; n++) stems.add(stem(words.slice(i, i + n).join("")));
+  }
+  return stems;
+}
+
+export function termCovered(term, stems) {
+  return stems.has(stem(term.replace(/-/g, "")));
+}
+
+/** Decode the HTML character references a link destination can carry ("&amp;", "&#38;", "&#x26;"). */
+export function decodeEntities(value) {
+  const named = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+  return String(value).replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (all, dec, hex, name) => {
+    const code = dec ? Number(dec) : hex ? parseInt(hex, 16) : null;
+    if (code !== null) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    return named[name.toLowerCase()] ?? all;
+  });
 }
 
 /**
- * Every link target in the body: markdown links, href attributes and bare URLs. Trailing sentence
- * punctuation is not part of a bare URL ("see https://records.gov.").
+ * Every link target in the body: inline Markdown links (one level of parentheses inside the
+ * destination, "/guide_(archive)?x"), Markdown reference definitions ("[source]: //host/x"), href
+ * attributes quoted or not, and bare URLs. Trailing sentence punctuation is not part of a bare URL
+ * ("see https://records.gov."). HTML character references are decoded, so "&amp;utm_source" is
+ * read as the tracking parameter it is (R02 of PR #70).
  */
 export function linksOf(body) {
   const text = String(body);
   const found = new Set();
-  for (const m of text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g)) found.add(m[1]);
-  for (const m of text.matchAll(/\bhref\s*=\s*["']([^"']+)["']/gi)) found.add(m[1]);
-  for (const m of text.matchAll(/\bhttps?:\/\/[^\s)<>"'\]]+/gi)) found.add(m[0].replace(/[.,;:!?]+$/, ""));
+  const add = (v) => { if (v) found.add(decodeEntities(v)); };
+  for (const m of text.matchAll(/\]\(\s*<?((?:[^()\s<>]|\([^()\s]*\))+)>?(?:\s+["'][^"']*["'])?\s*\)/g)) add(m[1]);
+  for (const m of text.matchAll(REFERENCE_DEFINITION)) add(m[1]);
+  for (const m of text.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3]);
+  for (const m of text.matchAll(/\bhttps?:\/\/[^\s)<>"'\]]+/gi)) add(m[0].replace(/[.,;:!?]+$/, ""));
   return [...found];
 }
 
@@ -213,17 +278,14 @@ export function checkEditorialStandard({ article, site }) {
   const std = resolveStandard(site);
   const issues = [];
   const body = String(article.body ?? "");
-  const lowerBody = body.toLowerCase();
-  const compactBody = lowerBody.replace(/-/g, "");
 
-  // title-promise: the BODY must cover the title's terms. The existing topic-drift check
-  // reads title + meta + body together, so a keyword placed only in the title satisfies it.
+  // title-promise: the BODY's reader-visible text must cover the title's terms. The existing
+  // topic-drift check reads title + meta + body together, so a keyword placed only in the title
+  // satisfies it; a word only inside a link destination does not count here either.
   const terms = titleTerms(article.title ?? "");
   if (terms.length > 0) {
-    const missing = terms.filter((t) => {
-      const re = termPattern(t);
-      return !re.test(lowerBody) && !re.test(compactBody);
-    });
+    const stems = bodyStems(body);
+    const missing = terms.filter((t) => !termCovered(t, stems));
     const coverage = (terms.length - missing.length) / terms.length;
     if (coverage < std.minTitleCoverage && missing.length >= MIN_MISSING_TITLE_TERMS) {
       issues.push(issue(

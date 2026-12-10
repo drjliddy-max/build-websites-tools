@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 
 import { validateArticle } from "../validators.js";
 import { validateRegistration, RegistrationError } from "../registry.js";
-import { buildPrompt, buildRepairPrompt, CORRECTION_INSTRUCTIONS } from "../generator.js";
+import { buildPrompt, buildRepairPrompt, CORRECTION_INSTRUCTIONS, readerValueLines } from "../generator.js";
 import {
   brandPattern,
   brandTermsFor,
@@ -27,6 +27,7 @@ import {
   linksOf,
   paragraphsOf,
   resolveStandard,
+  stem,
 } from "../editorialStandard.js";
 
 const SITE = {
@@ -51,14 +52,18 @@ const filler = (topic) =>
   `This paragraph explains ${topic} in practical terms for a homeowner, with the ` +
   "conditions that change the answer, the records to keep, and the dates that matter for each step. ";
 
+// Three H2 headings spread between the given paragraphs, and nothing else: the body has exactly
+// the paragraphs passed in, so the measured counts are the fixture's own (R02 of PR #70 found an
+// earlier helper padding 4 paragraphs to 6 and 15 to 16).
 function article({ title, paragraphs }) {
-  const sections = ["## What changed", "## Who it affects", "## What to do next"];
+  const n = paragraphs.length;
+  const at = new Map([1, 2, 3].map((k, j) => [Math.max(k, Math.round((k * n) / 4)), ["## What changed", "## Who it affects", "## What to do next"][j]]));
+  assert.equal(at.size, 3, "three distinct heading positions");
   const chunks = [];
   paragraphs.forEach((p, i) => {
-    if (i > 0 && i % Math.ceil(paragraphs.length / 3) === 0 && sections.length) chunks.push(sections.shift());
+    if (at.has(i)) chunks.push(at.get(i));
     chunks.push(p);
   });
-  while (sections.length) chunks.push(sections.shift(), filler("the remaining steps").repeat(2));
   return {
     title,
     slug: title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
@@ -97,15 +102,22 @@ test("REGRESSION (denied 2026-12-10): a draft that opens with the brand and half
   assert.ok(codes.includes("promotional-share"), codes.join(","));
 });
 
-test("the denied-shape fixture measures what it claims: 2 promotional of its body paragraphs", () => {
+test("the denied-shape fixture measures what it claims: 2 of 4 body paragraphs promotional", () => {
   const paras = paragraphsOf(DENIED_SHAPE.body);
   const { brandPatterns } = resolveStandard(SITE);
-  const promotional = paras.filter((p) => isPromotional(p, brandPatterns));
-  assert.equal(promotional.length, 2);
+  assert.equal(paras.length, 4);
+  assert.equal(paras.filter((p) => isPromotional(p, brandPatterns)).length, 2);
   assert.ok(isPromotional(paras[0], brandPatterns), "the first paragraph is the promotional opening");
   const share = checkEditorialStandard({ article: DENIED_SHAPE, site: SITE }).find((i) => i.code === "promotional-share");
-  assert.deepEqual(share.detail, { promotional: 2, paragraphs: paras.length });
-  assert.ok(2 / paras.length > DEFAULT_MAX_PROMOTIONAL_SHARE);
+  assert.deepEqual(share.detail, { promotional: 2, paragraphs: 4 });
+  assert.ok(2 / 4 > DEFAULT_MAX_PROMOTIONAL_SHARE);
+});
+
+test("the approved-shape fixture measures what it claims: 0 of 15 body paragraphs promotional", () => {
+  const paras = paragraphsOf(APPROVED_SHAPE.body);
+  const { brandPatterns } = resolveStandard(SITE);
+  assert.equal(paras.length, 15);
+  assert.equal(paras.filter((p) => isPromotional(p, brandPatterns)).length, 0);
 });
 
 test("REGRESSION (approved 2026-12-10): the reader-first replacement passes the editorial standard", () => {
@@ -320,4 +332,106 @@ test("repair prompts tolerate malformed issue details", () => {
     issues: [{ code: "promotional-share", detail: { promotional: { toString: null }, paragraphs: 4 } }, { code: "unknown-code", message: { toString: null } }],
   });
   assert.match(prompt, /PROMOTION: too many of 4 paragraphs/);
+});
+
+// ---- Independent review R02 of PR #70: reproduced cases, each pinned as a regression. ----
+
+const PROBE_BASE = { domain: "averyquill.example", contentContext: { audience: "readers", voice: "plain", prohibitedTerms: [] } };
+const codesFor = (title, body, site = PROBE_BASE) => checkEditorialStandard({ article: { title, body }, site }).map((i) => i.code);
+
+test("R02 promotion: neutral attribution, a reader-addressed sentence and quoted or negated calls to action are not promotion", () => {
+  assert.deepEqual(codesFor("Code", "In 1990, Avery Quill published a directory of public services."), []);
+  assert.deepEqual(
+    codesFor("Index", "You can find the index in the second edition of The Cedar Manual.", { ...PROBE_BASE, domain: "thecedarmanual.example" }),
+    [],
+  );
+  assert.deepEqual(codesFor("Warning", "A flyer that says 'buy now' before a permit is issued is a warning sign."), []);
+  assert.deepEqual(codesFor("Warning", "Never sign up for a service before checking the licensing register."), []);
+  assert.deepEqual(codesFor("Warning", "Don't book a consultation before checking the licensing register."), []);
+});
+
+test("R02 promotion: the brand still promotes when it offers, sells or the site speaks", () => {
+  const { brandPatterns } = resolveStandard(PROBE_BASE);
+  assert.equal(isPromotional("Avery Quill offers a free consultation for every project.", brandPatterns), true);
+  assert.equal(isPromotional("Avery Quill can help you file on time.", brandPatterns), true);
+  assert.equal(isPromotional("At Avery Quill we review every return.", brandPatterns), true);
+  assert.equal(isPromotional("Avery Quill is a licensed installer.", brandPatterns), true);
+  assert.equal(isPromotional("Sign up before the deadline.", brandPatterns), true, "an unnegated call to action promotes");
+  assert.equal(isPromotional("It's simple: book a consultation today.", brandPatterns), true, "an apostrophe is not a quotation");
+});
+
+const R02_SITE = {
+  ...PROBE_BASE,
+  contentContext: {
+    ...PROBE_BASE.contentContext,
+    editorialStandard: { citationHosts: [".gov", "www.archives.example"], competitorHosts: ["rival.example", "averyquill.example"] },
+  },
+};
+
+test("R02 links: reference definitions, parenthesized destinations and entity-encoded queries are checked", () => {
+  const issues = (body) => checkEditorialStandard({ article: { title: "Code", body }, site: R02_SITE }).map((i) => `${i.code}:${i.detail}`);
+  assert.ok(issues("[Guide][source]\n\n[source]: /guide?utm_source=blog").includes("tracking-link:/guide?utm_source=blog"));
+  assert.ok(issues("[Guide][source]\n\n[source]: //rival.example/guide").includes("competitor-link:rival.example"));
+  assert.ok(issues("[Guide](/guide_(archive)?utm_source=blog)").includes("tracking-link:/guide_(archive)?utm_source=blog"));
+  assert.ok(issues('<a href="/guide?section=1&amp;utm_source=blog">Guide</a>').includes("tracking-link:/guide?section=1&utm_source=blog"));
+  assert.ok(issues("<a href=//rival.example/guide>Guide</a>").includes("competitor-link:rival.example"));
+  assert.ok(issues('[Rule](<https://notgov.com/x> "t")').includes("citation-host:notgov.com"));
+});
+
+test("R02 links: the site's own host keeps precedence over its own competitor entry in every link form", () => {
+  for (const body of [
+    "[Ours][o]\n\n[o]: https://www.averyquill.example/permits",
+    '<a href="https://support.averyquill.example/x">Help</a>',
+    "[Ours](/permits_(2026))",
+  ]) {
+    assert.deepEqual(checkEditorialStandard({ article: { title: "Code", body }, site: R02_SITE }), [], body);
+  }
+});
+
+test("R02 title coverage: unrelated words sharing a prefix do not cover a title term", () => {
+  const issue = checkEditorialStandard({ article: { title: "Contractual Constraints", body: "A contractor oversaw construction." }, site: PROBE_BASE })
+    .find((i) => i.code === "title-promise");
+  assert.ok(issue, "contractor/construction do not cover contractual/constraints");
+  assert.deepEqual(issue.detail, ["contractual", "constraints"]);
+});
+
+test("R02 title coverage: a title word only inside a link destination is not covered", () => {
+  const issue = checkEditorialStandard({ article: { title: "Tax Law", body: "Read the gardening guide [here](https://records.gov/tax/law)." }, site: PROBE_BASE })
+    .find((i) => i.code === "title-promise");
+  assert.ok(issue, "reader-visible text must carry the title");
+  assert.deepEqual(issue.detail, ["tax", "law"]);
+  const ref = checkEditorialStandard({ article: { title: "Tax Law", body: "Gardening [guide][g].\n\n[g]: https://records.gov/tax/law" }, site: PROBE_BASE });
+  assert.ok(ref.some((i) => i.code === "title-promise"), "nor inside a reference definition");
+});
+
+test("R02 title coverage: plural and singular forms cover each other", () => {
+  assert.deepEqual(codesFor("Taxes and Policies", "The tax depends on the local policy."), []);
+  assert.deepEqual(codesFor("Tax Policy", "Taxes depend on local policies."), []);
+  assert.equal(stem("violations"), stem("violation"));
+  assert.notEqual(stem("contractual"), stem("contractor"));
+  assert.notEqual(stem("costume"), stem("cost"));
+});
+
+test("R02 prompt: the reader-value lines describe the site's declared policy, not the defaults", () => {
+  const relaxed = {
+    ...PROBE_BASE,
+    contentContext: {
+      ...PROBE_BASE.contentContext,
+      editorialStandard: { brandTerms: ["Avery Quill"], allowPromotionalOpening: true, maxPromotionalShare: 1, minTitleCoverage: 0, citationHosts: [], competitorHosts: ["rival.example"] },
+    },
+  };
+  const lines = readerValueLines(relaxed).join("\n");
+  assert.doesNotMatch(lines, /cite (?:authoritative )?primary sources/, "no external links are allowed, so none may be requested");
+  assert.match(lines, /allows no external links/);
+  assert.doesNotMatch(lines, /open with the answer/, "a promotional opening is allowed on this site");
+  assert.doesNotMatch(lines, /at most briefly|do not promote/, "promotion share is not limited on this site");
+  assert.doesNotMatch(lines, /every important word of the title/, "title coverage is not checked on this site");
+  assert.match(lines, /never point to: rival\.example/);
+
+  const defaults = readerValueLines({ ...PROBE_BASE, contentContext: { ...PROBE_BASE.contentContext } }).join("\n");
+  assert.match(defaults, /cite authoritative primary sources/);
+  assert.match(defaults, /open with the answer/);
+  assert.match(defaults, /no more than 25% of paragraphs/);
+  assert.match(defaults, /every important word of the title/);
+  assert.match(readerValueLines({ ...PROBE_BASE, contentContext: { ...PROBE_BASE.contentContext, editorialStandard: { maxPromotionalShare: 0 } } }).join("\n"), /do not promote/);
 });

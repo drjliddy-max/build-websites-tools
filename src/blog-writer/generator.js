@@ -23,6 +23,7 @@
  */
 
 import { slugify, MIN_H2_COUNT, BODY_MIN_WORDS } from "./validators.js";
+import { resolveStandard } from "./editorialStandard.js";
 
 /**
  * The response contract.
@@ -135,9 +136,40 @@ export function isUnfundedResponse(status, body) {
  * Build the instruction from the site's registered context. Nothing here is
  * site-coded: every site-specific value arrives through `site`.
  */
-function citationLine(std) {
-  if (!std?.citationHosts?.length) return null;
-  return `- external links may point only to: ${std.citationHosts.join(", ")}`;
+/**
+ * The READER VALUE lines, built from the site's resolved editorial standard so the prompt never
+ * claims a rule the validator does not apply to this site, and never asks for something the site's
+ * policy forbids (independent review R02 of PR #70: with citationHosts [] the prompt still asked for
+ * primary-source links that the validator then rejects; with the promotion rules relaxed it still
+ * presented them as enforced).
+ */
+export function readerValueLines(site) {
+  const std = resolveStandard(site);
+  const name = site.name ?? site.domain;
+  const share = std.maxPromotionalShare;
+  const lines = ["- write for a reader who will never buy anything here: the article must be useful on its own"];
+  if (std.minTitleCoverage > 0) {
+    lines.push("- deliver exactly what the title promises; every important word of the title must be covered in the body text");
+  }
+  if (!std.allowPromotionalOpening) {
+    lines.push("- open with the answer or the key information, not with the site, the business or a call to action");
+  }
+  if (share < 1) {
+    lines.push(share === 0
+      ? `- do not promote ${name} or its services anywhere in the body`
+      : `- mention ${name} or its services at most briefly, near the end; no more than ${Math.round(share * 100)}% of paragraphs may promote it`);
+  }
+  if (std.citationHosts === null) {
+    lines.push("- cite authoritative primary sources for facts and figures where they exist");
+  } else if (std.citationHosts.length === 0) {
+    lines.push("- this site allows no external links: name sources in the text without linking to them");
+  } else {
+    lines.push(`- cite primary sources for facts and figures; external links may point only to: ${std.citationHosts.join(", ")}`);
+  }
+  lines.push(std.competitorHosts.length
+    ? `- links carry no tracking parameters (utm_*, gclid, fbclid) and never point to: ${std.competitorHosts.join(", ")}`
+    : "- links carry no tracking parameters (utm_*, gclid, fbclid)");
+  return lines;
 }
 
 export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence, history, constraints, plannedTopic = null }) {
@@ -171,14 +203,8 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
     "- forbidden everywhere: cure, cures, guarantee, guaranteed, miracle, clinically proven, FDA approved",
     "- make no claim you cannot support; do not invent statistics, studies, names, or outcomes",
     "",
-    "READER VALUE. These are checked; an article that reads like an advertisement is rejected:",
-    "- deliver exactly what the title promises; every important word of the title must be covered in the body",
-    "- write for a reader who will never buy anything here: the article must be useful on its own",
-    "- open with the answer or the key information, not with the site, the business or a call to action",
-    `- mention ${site.name ?? site.domain} or its services at most briefly, near the end; most paragraphs must not mention it at all`,
-    "- cite authoritative primary sources for facts and figures where they exist",
-    "- links carry no tracking parameters (utm_*, gclid, fbclid) and never point to competitors",
-    citationLine(ctx.editorialStandard),
+    "READER VALUE. This site's policy; an article that breaks a checked rule here is rejected:",
+    ...readerValueLines(site),
     "",
     history.titles.length
       ? `ALREADY PUBLISHED. Do not repeat or near-duplicate these topics:\n${history.titles.map((t) => `- ${t}`).join("\n")}`
