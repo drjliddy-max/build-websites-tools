@@ -42,7 +42,10 @@
  *     promotion phrased without a listed cue is missed.
  *   - Title coverage compares one-ending stems. An irregular form ("ran" for "running") is not
  *     covered, and two unrelated words that share a stem after one ending is removed can match.
- *   - Code spans are scanned as text: a URL shown as code is refused as link-form.
+ *   - Code is exempt from the HTML, autolink, bare-URL and e-mail checks only where codeRanges is
+ *     sure it is code. Code it cannot place (a fence in a list item or block quote, a span across
+ *     lines, anything after a "<" that can open markup) is checked as prose, so an example there
+ *     is refused as link-form even though a renderer would show it as code.
  */
 
 export const DEFAULT_MAX_PROMOTIONAL_SHARE = 0.25;
@@ -176,6 +179,8 @@ export function paragraphsOf(body) {
 const ACCEPTED_LINK = /!?\[([^[\]\n]*)\]\(([^\s()<>"'`\\]+)\)/g;
 /** An accepted destination: an absolute http(s) URL with a host, or a root-relative path. */
 const ACCEPTED_DESTINATION = /^(?:https?:\/\/[^/?#]+(?:[/?#].*)?|\/(?!\/).*)$/i;
+/** A decoded destination: the raw destination's character class, no controls, no undecoded reference. */
+const SAFE_DECODED_DESTINATION = /^(?![^]*&(?:[a-z][a-z0-9]*|#[0-9]+|#x[0-9a-f]+);)[^\s()<>"'`\\\x00-\x1f\x7f]+$/i;
 /**
  * Link syntax left in the body once the accepted links are removed. Each entry names a construct
  * that renders, or may render, as a link: inline and reference links ("](", "]["), reference
@@ -190,59 +195,108 @@ const RESIDUAL_LINK_FORMS = [
   ["reference definition", /\]:/, true],
   ["HTML link", /<a[\s>/]|href\s*=/i],
   ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>/i],
-  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![\w.-])www\.[a-z0-9]/i],
+  // "_www.host" is an italic GFM autolink, so "_" does not hide "www." (R04 of PR #70, second review).
+  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9.-])www\.[a-z0-9]/i],
   ["e-mail address", /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/i],
 ];
 
 /**
- * Where the body has Markdown code: fenced blocks (``` or ~~~ with up to three spaces of indent,
- * closed by a fence of the same character at least as long, or open to the end of the body as
- * CommonMark renders it) and inline code spans whose opening and closing backtick runs have the
- * same length within one paragraph. Whatever this cannot place exactly is treated as prose, so the
- * checks that skip code fail closed: fences inside list items or block quotes, indented code, HTML
- * <code>, and every span of a paragraph with a backslash before a backtick. Linear: each line and
- * each backtick run is visited once.
+ * Where the body has Markdown code that every CommonMark/GFM reading agrees is code. Anything this
+ * cannot place exactly is prose, so the checks that skip code fail closed (R04 of PR #70, second
+ * review):
+ *   - Lines end at LF, CR or CRLF (CommonMark), so a CRLF body is read like an LF body.
+ *   - A fenced block counts only when its opening fence starts in column 0 (a fence in column 0 is
+ *     always a top-level block) and a closing fence of the same character, at least as long, ends
+ *     it. An unclosed fence is prose, not code to the end of the body.
+ *   - A code span counts only when every backtick in its paragraph (blank-line delimited) is on
+ *     the span's own line, that line has no "|" (a GFM table cell boundary cuts spans), and the
+ *     paragraph has no backslash before a backtick. A heading, list item, block quote or thematic
+ *     break inside the paragraph then cannot change which backticks pair.
+ *   - Everything after the first point where the reading becomes uncertain is prose: a "<" that
+ *     can open HTML, a comment or an autolink outside code (an earlier construct can swallow a
+ *     backtick or a whole fence), or a line with ``` or ~~~ that is not a column-0 fence (a fence
+ *     in a list item, block quote or indented code, whose extent depends on its container).
+ * Linear: each line and each backtick run is visited once.
  * @returns {[number, number][]} [start, end) offsets into String(text), in order
  */
 export function codeRanges(text) {
   const src = String(text);
   const ranges = [];
-  let fence = null;
-  let paraStart = 0;
-  let pos = 0;
-  const flush = (end) => {
-    if (end > paraStart) spanRanges(src, paraStart, end, ranges);
-  };
-  for (const line of src.split("\n")) {
-    const end = pos + line.length;
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      ranges.push([pos, end]);
-      paraStart = end + 1;
-    } else {
-      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      // A backtick fence's info string cannot contain a backtick; such a line is inline code instead.
-      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-        flush(pos);
-        fence = open[1];
-        ranges.push([pos, end]);
-        paraStart = end + 1;
-      } else if (/^[ \t]*$/.test(line)) {
-        flush(pos);
-        paraStart = end + 1;
-      }
-    }
-    pos = end + 1;
+  const lines = [];
+  const lineRe = /([^\r\n]*)(\r\n|\r|\n|$)/g;
+  for (let m = lineRe.exec(src); m; m = lineRe.exec(src)) {
+    lines.push({ at: m.index, end: m.index + m[1].length, text: m[1] });
+    if (m[2] === "") break;
   }
-  if (!fence) flush(src.length);
-  return ranges.sort((x, y) => x[0] - y[0]);
+  let fence = null; // { char, len, lines: [start, end][] }
+  let para = []; // the current paragraph's lines
+  // Keeps the paragraph's spans that end before `cut`; true when an uncertain point was found.
+  const flush = (cut = Infinity) => {
+    const stop = paragraphSpans(src, para, cut, ranges);
+    para = [];
+    return stop;
+  };
+  for (const line of lines) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.text);
+      fence.lines.push([line.at, line.end]);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+        for (const r of fence.lines) if (r[1] > r[0]) ranges.push(r);
+        fence = null;
+      }
+      continue;
+    }
+    const open = /^(`{3,}|~{3,})(.*)$/.exec(line.text);
+    // A backtick fence's info string cannot contain a backtick; such a line is not a fence.
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      if (flush()) return ranges;
+      fence = { char: open[1][0], len: open[1].length, lines: [[line.at, line.end]] };
+    } else if (/`{3}|~{3}/.test(line.text)) {
+      flush(line.at); // a fence-like line outside column 0: its extent is uncertain
+      return ranges;
+    } else if (/^[ \t]*$/.test(line.text)) {
+      if (flush()) return ranges;
+    } else {
+      para.push(line);
+    }
+  }
+  if (!fence) flush();
+  return ranges;
 }
 
-function spanRanges(src, start, end, out) {
-  const para = src.slice(start, end);
-  if (!para.includes("`") || para.includes("\\`")) return;
-  const runs = [...para.matchAll(/`+/g)].map((m) => ({ at: m.index, len: m[0].length }));
+/** Can open raw HTML, an HTML comment or an autolink: "<" not followed by space, "=" or line end. */
+const MARKUP_START = /<(?![\s=]|$)/gm;
+
+function paragraphSpans(src, para, cut, out) {
+  if (para.length === 0) return false;
+  const start = para[0].at;
+  const end = Math.min(para[para.length - 1].end, cut);
+  if (end <= start) return false;
+  const withTicks = para.filter((l) => l.text.includes("`"));
+  const spans = [];
+  const body = src.slice(start, end);
+  if (withTicks.length === 1 && !body.includes("\\`") && !withTicks[0].text.includes("|")) {
+    lineSpans(src, withTicks[0].at, Math.min(withTicks[0].end, end), spans);
+  }
+  // The first markup-capable "<" outside a span ends every exemption from that point on.
+  // Spans and matches both come in order, so one pointer walks the spans (linear, not spans x "<").
+  let stopAt = Infinity;
+  let k = 0;
+  for (const m of body.matchAll(MARKUP_START)) {
+    const at = start + m.index;
+    while (k < spans.length && spans[k][1] <= at) k += 1;
+    if (!(k < spans.length && at >= spans[k][0])) {
+      stopAt = at;
+      break;
+    }
+  }
+  for (const s of spans) if (s[1] <= stopAt) out.push(s);
+  return stopAt !== Infinity || cut !== Infinity;
+}
+
+/** CommonMark run-length pairing of backtick runs within one line. */
+function lineSpans(src, start, end, out) {
+  const runs = [...src.slice(start, end).matchAll(/`+/g)].map((m) => ({ at: m.index, len: m[0].length }));
   // For each run length, the indices of the runs of that length in order. The closing run for an
   // opener is the next run of the same length, found by advancing a pointer, never by rescanning.
   const byLength = new Map();
@@ -287,6 +341,7 @@ export function withoutCode(text) {
  *   construct, including an accepted-form link whose destination is not http(s) or root-relative.
  */
 export function parseLinks(body) {
+  // codeRanges ends a line at LF, CR or CRLF itself, and every pattern below reads CR as whitespace.
   const text = String(body);
   const links = [];
   const refused = [];
@@ -294,8 +349,15 @@ export function parseLinks(body) {
   // parsed in code too. Replacements keep the length, so code offsets still line up with the residue.
   const residue = text.replace(ACCEPTED_LINK, (raw, label, dest) => {
     const destination = decodeEntities(dest);
-    if (ACCEPTED_DESTINATION.test(destination)) links.push({ text: label, destination, raw });
-    else refused.push({ form: "unsupported destination", sample: raw });
+    // The decoded destination must still satisfy the raw grammar: a reference this module cannot
+    // decode, or one that decodes to whitespace, a backslash or a delimiter, could move the host,
+    // the path or the query ("/&sol;host" is "//host"; "/&bsol;host" and "/&Tab;/host" reach a
+    // browser as "//host").
+    if (ACCEPTED_DESTINATION.test(destination) && SAFE_DECODED_DESTINATION.test(destination)) {
+      links.push({ text: label, destination, raw });
+    } else {
+      refused.push({ form: "unsupported destination", sample: raw });
+    }
     return ` ${label}`.padEnd(raw.length, " ");
   });
   // Code is shown as text: an HTML, autolink, bare-URL or e-mail example inside code is not a link
@@ -330,7 +392,7 @@ export function visibleText(text) {
     .replace(/\]\([^)\n]*\)?/g, "]")
     .replace(/<[^<>]*>/g, " ")
     .replace(/\b(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s)<>"'\]]+/gi, " ")
-    .replace(/(?<![\w.-])www\.[^\s)<>"'\]]+/gi, " ");
+    .replace(/(?<![a-z0-9.-])www\.[^\s)<>"'\]]+/gi, " ");
 }
 
 /**
@@ -426,13 +488,28 @@ export function termCovered(term, stems) {
   return stems.has(stem(term.replace(/-/g, "")));
 }
 
-/** Decode the HTML character references a link destination can carry ("&amp;", "&#38;", "&#x26;"). */
+/**
+ * HTML5 named character references that stand for ASCII characters, by exact (case-sensitive)
+ * name, as CommonMark decodes them (R04 of PR #70, second review: "&sol;", "&quest;", "&commat;"
+ * and their kind could move a link's host, path or query past the checks). A name not listed
+ * stays undecoded, and an accepted link whose destination keeps one is refused as link-form.
+ */
+const NAMED_ENTITIES = {
+  Tab: "\t", NewLine: "\n", excl: "!", quot: '"', QUOT: '"', num: "#", dollar: "$", percnt: "%",
+  amp: "&", AMP: "&", apos: "'", lpar: "(", rpar: ")", ast: "*", midast: "*", plus: "+",
+  comma: ",", period: ".", sol: "/", colon: ":", semi: ";", lt: "<", LT: "<", equals: "=",
+  gt: ">", GT: ">", quest: "?", commat: "@", lsqb: "[", lbrack: "[", bsol: "\\", rsqb: "]",
+  rbrack: "]", Hat: "^", lowbar: "_", UnderBar: "_", grave: "`", DiacriticalGrave: "`",
+  lcub: "{", lbrace: "{", verbar: "|", vert: "|", VerticalLine: "|", rcub: "}", rbrace: "}",
+  fjlig: "fj",
+};
+
+/** Decode numeric references and the ASCII named references above; anything else is kept. */
 export function decodeEntities(value) {
-  const named = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
-  return String(value).replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (all, dec, hex, name) => {
-    const code = dec ? Number(dec) : hex ? parseInt(hex, 16) : null;
-    if (code !== null) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
-    return named[name.toLowerCase()] ?? all;
+  return String(value).replace(/&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]*));/g, (all, dec, hex, name) => {
+    if (name !== undefined) return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : all;
+    const code = dec !== undefined ? Number(dec) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
   });
 }
 

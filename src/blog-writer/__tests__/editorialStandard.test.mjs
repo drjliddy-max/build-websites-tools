@@ -414,6 +414,24 @@ test("R02/R03 links: every non-accepted link form is refused as link-form (locke
     ["[js](javascript:alert)", ["link-form"]],
     ["[Guide](HTTPS://RIVAL.EXAMPLE/x)", ["competitor-link"]],
     ["[Guide](/guide?section=1&amp;utm_source=blog)", ["tracking-link"]],
+    // R04 (second review): HTML5 named references decode in a destination, so they are decoded
+    // before the checks, and a destination that decodes to a different shape is refused.
+    ["[Rival](/&sol;rival.example/guide)", ["link-form"]],
+    ["[Rival](/&bsol;rival.example/guide)", ["link-form"]],
+    ["[Rival](/&Tab;/rival.example/guide)", ["link-form"]],
+    ["[Rival](/guide&unknownname;x)", ["link-form"]],
+    // Names are case-sensitive: "&Colon;" is U+2237, not ":", so it stays undecoded and is refused.
+    ["[Rival](/guide&Colon;x)", ["link-form"]],
+    ["[Rival](/guide&#0;x)", ["link-form"]],
+    ["[Guide](/guide&quest;utm_source=blog&amp;fbclid=abc)", ["tracking-link"]],
+    ["[Guide](/guide?section=1&amp;utm&lowbar;source=blog)", ["tracking-link"]],
+    ["[Guide](/guide&#x3F;utm_source=blog)", ["tracking-link"]],
+    ["[Agency](https://records.gov/rule&quest;gclid=12345)", ["tracking-link"]],
+    ["[Rival](https://rival&period;example/x)", ["competitor-link"]],
+    ["[Rival](https://exampleplumbing.com&commat;rival.example/x)", ["competitor-link"]],
+    // An italic GFM www autolink: "_" does not hide "www.".
+    ["Compare _www.rival.example/promo?utm_source=blog_ carefully.", ["link-form"]],
+    ["[Rule](https://records.gov/a&amp;b)", []],
     ["[Rule](https://records.gov/x)", []],
     ["![Chart](/images/chart.png)", []],
     ["[Ours](/permits)", []],
@@ -711,15 +729,44 @@ const R04_CODE_TABLE = [
   // CommonMark: the escaped backtick is literal, the last one has no partner, the URL is prose.
   // Pairing the two backticks naively would hide it.
   ["escaped backtick is not an opener", "\\`https://rival.example`", ["bare URL"], []],
-  // An empty-text link removed from the residue leaves a blank-looking line; spans are still paired
-  // on the original text, where that line is not blank.
-  ["span pairing ignores a removed empty link", "a `b\n[](/p)\nhttps://rival.example c` d", [], ["/p"]],
+  // A span whose backticks are on two lines is not exempt (R04, second review: a list item,
+  // heading or block quote between them changes the pairing), so the URL is checked as prose.
+  ["span across lines is prose", "a `b\n[](/p)\nhttps://rival.example c` d", ["bare URL"], ["/p"]],
   ["span pairing read from the original text", "`[`](/p) https://rival.example `", ["bare URL"], ["/p"]],
-  ["unclosed fence runs to the end", "```\n<a href=x>", [], []],
+  // An unclosed fence is prose, not code to the end of the body (R04, second review).
+  ["unclosed fence is prose", "```\n<a href=x>", ["HTML link"], []],
   ["shorter closing fence does not close", "````\n```\nhttps://rival.example\n````\nok", [], []],
   ["four-space fence is not a fence", "    ```\nhttps://rival.example", ["bare URL"], []],
   ["fence of the other character does not close", "```\nx\n~~~\n<a href=x>\n```\nhttps://rival.example", ["bare URL"], []],
   ["backtick in a backtick fence info string: inline code", "```js`\nhttps://rival.example", ["bare URL"], []],
+  // R04 (second review): every reproduced fail-open of the code exemption, then the valid cases.
+  ["CRLF: blank lines end the paragraph", "Note `one.\r\n\r\n<a href=\"https://rival.example/\">Rival</a>\r\n\r\nNote `two.", ["HTML link", "bare URL"], []],
+  ["CRLF closing fence closes", "```\nx\n```\r\n<a href=\"https://rival.example/\">Rival</a>", ["HTML link", "bare URL"], []],
+  ["CRLF fenced HTML example is code", "```html\r\n<a href=\"/guide\">Read more</a>\r\n```", [], []],
+  ["lone CR ends a line", "Note `one.\r\r<https://rival.example/>\r\rNote `two.", ["angle-bracket autolink", "bare URL"], []],
+  ["list items between backticks", "- Check `item one\n- Visit <a href=\"https://rival.example/\">Rival</a> or <https://rival.example/?utm_source=blog>\n- Check `item three`", ["HTML link", "angle-bracket autolink", "bare URL"], []],
+  ["heading between backticks", "Note `alpha\n### Details\n<a href=\"https://rival.example/\">Rival</a>\nNote `beta`", ["HTML link", "bare URL"], []],
+  ["thematic break between backticks", "Note `alpha\n---\n<https://rival.example/>\nNote `beta`", ["angle-bracket autolink", "bare URL"], []],
+  ["indented fence lines", "    ```\n<https://rival.example/>\n    ```", ["angle-bracket autolink", "bare URL"], []],
+  ["block quote fence", "> ```\n> code\n<a href=\"https://rival.example/\">Rival</a>\n> ```", ["HTML link", "bare URL"], []],
+  ["list item fence ends at the dedent", "- Example:\n  ```\n  code\n\n<a href=\"https://rival.example/\">Rival</a>", ["HTML link", "bare URL"], []],
+  ["fence inside an HTML comment", "<!--\n```\n-->\n<a href=\"https://rival.example/\">Rival</a>", ["HTML link", "bare URL"], []],
+  ["HTML attribute holds the first backtick", "<span title=\"`\"><a href=\"https://rival.example/?utm_source=blog\">Rival</a></span> `", ["HTML link", "bare URL"], []],
+  ["HTML comment holds the first backtick", "<!-- ` --><a href=\"https://rival.example/\">Rival</a> and <https://rival.example/x> `", ["HTML link", "angle-bracket autolink", "bare URL"], []],
+  ["table cell boundary cuts the span", "| a `b | <a href=\"https://rival.example/\">R</a> ` |", ["HTML link", "bare URL"], []],
+  ["markup before a fence ends the exemption", "<div>\n\n```\n<a href=\"https://rival.example/\">R</a>\n```", ["HTML link", "bare URL"], []],
+  ["HTML inside a span is code", "Use `<a href=\"https://rival.example/\">` here.", [], []],
+  ["comparison operators are not markup", "If a < b and c <= d, run `curl https://rival.example/`.", [], []],
+  ["code before markup stays code", "Run `curl https://rival.example/` first.\n\n<b>Note</b> then.", [], []],
+  ["code after markup is prose", "<b>Note</b> then run `curl https://rival.example/` first.", ["bare URL"], []],
+  // A fence that does not open in column 0 ends the exemption: here the column-0 line closes the
+  // indented fence, so the HTML is prose in CommonMark, and the last line opens an unclosed fence.
+  ["indented fence closed by a column-0 fence", "  ```\n```\n<a href=\"https://rival.example/\">Rival</a>\n```", ["HTML link", "bare URL"], []],
+  ["list item fence closed after the list ends", "- Example:\n  ```\n  code\n\n<a href=\"https://rival.example/\">Rival</a>\n  ```", ["HTML link", "bare URL"], []],
+  ["closed fence with a backtick in its info string is not a fence", "```js`\nhttps://rival.example\n```", ["bare URL"], []],
+  ["each paragraph pairs its own spans", "Run `curl https://rival.example/` first.\n\nThen type `x`.", [], []],
+  // Known limit, failing closed: two lines with backticks in one paragraph are checked as prose.
+  ["two lines with backticks: checked as prose", "Run `curl https://rival.example/` first.\nThen type `x`.", ["bare URL"], []],
 ];
 
 test("R04 code: HTML, autolink, URL and e-mail examples in code are text; link syntax in code is still checked", () => {
@@ -747,4 +794,11 @@ test("R04 codeRanges: ranges are ordered, disjoint and inside the text", () => {
     last = e;
   }
   assert.deepEqual(ranges.map(([s, e]) => body.slice(s, e)), ["`x`", "```", "y", "```", "`z`", "``w``"]);
+});
+
+test("R05 codeRanges: a lone CR and a CRLF end a line", () => {
+  for (const nl of ["\r", "\r\n"]) {
+    const body = ["```", "<a>", "```", "x `y`"].join(nl);
+    assert.deepEqual(codeRanges(body).map(([s, e]) => body.slice(s, e)), ["```", "<a>", "```", "`y`"], JSON.stringify(nl));
+  }
 });

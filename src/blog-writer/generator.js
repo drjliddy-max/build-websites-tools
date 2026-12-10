@@ -147,7 +147,8 @@ export function linkPolicyLines(site) {
   const lines = [
     "- write every link as [text](https://host/path) or [text](/path), on one line, with no title and no spaces, " +
       "parentheses or angle brackets in the destination; no bare URLs, www. addresses, e-mail addresses, " +
-      "reference-style links, HTML links or <...> links; put example addresses, URLs and markup inside `code`",
+      "reference-style links, HTML links or <...> links; put example addresses, URLs and markup in a fenced code block " +
+      "(``` at the start of its own line, not indented, closed by ```), or in `code` on a single line of its paragraph",
     "- links carry no tracking parameters (utm_*, gclid, fbclid and similar click identifiers)",
   ];
   if (std.siteHost) lines.push(`- links to ${std.siteHost} and its subdomains are always allowed`);
@@ -273,11 +274,6 @@ function detailText(detail, fallback) {
   return parts.length > 0 ? parts.join(", ") : fallback;
 }
 
-function countText(detail, key, fallback) {
-  const v = detail && typeof detail === "object" ? detail[key] : undefined;
-  return Number.isInteger(v) && v >= 0 ? String(v) : fallback;
-}
-
 export const CORRECTION_INSTRUCTIONS = {
   "body-too-short": (issue) => {
     const actual = Number(detailText(issue.detail, "0")) || 0;
@@ -319,7 +315,8 @@ export const CORRECTION_INSTRUCTIONS = {
     `LINK FORM: ${detailText(issue.detail, "a link")} is not allowed. Write every link as [text](https://host/path) or ` +
     "[text](/path) on one line, with no title and no spaces, parentheses or angle brackets in the destination. " +
     "Do not write bare URLs, www. addresses, e-mail addresses, reference-style links or HTML links; " +
-    "put an example address, URL or markup inside `code`.",
+    "put an example address, URL or markup in a fenced code block (``` at the start of its own line, not indented, closed by ```), " +
+    "or in `code` on a single line of its paragraph.",
   "editorial-scan-limit": () => "LENGTH: the body is far too long. Rewrite it within the stated word range.",
 };
 
