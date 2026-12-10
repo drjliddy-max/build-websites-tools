@@ -15,15 +15,34 @@
  * of that a rule can check without a model. Topic currency, factual accuracy and plain-English
  * quality stay with review.
  *
+ * Two kinds of finding (severity), decided after the third independent review of PR #70
+ * (reassessment REASSESSMENT_bwt70_38434012_2026-12-10):
+ *
+ *   errors (block publication; each is a closed, positive rule a checker can decide exactly)
+ *   - link-form             every link uses the one accepted form, [text](https://host/path) or
+ *                           [text](/path) on one line; any other link syntax is refused
+ *   - tracking-link         no accepted link carries a tracking parameter
+ *   - competitor-link       no accepted link points to a host the site has declared a competitor
+ *   - citation-host         where a site restricts external sources, every external link obeys it
+ *   - editorial-scan-limit  the body is too large to scan in bounded time
+ *
+ *   advisories (reported with the article, never block it; free-text classification that three
+ *   review rounds showed a word list cannot decide without both false refusals and misses)
  *   - title-promise         the body covers what the title names (the title alone does not count)
  *   - promotional-opening   the first paragraph informs; it does not open with the brand or a CTA
  *   - promotional-share     paragraphs that promote the site stay a small share of the body
- *   - tracking-link         no link in the body carries a tracking parameter
- *   - competitor-link       no link to a host the site has declared a competitor
- *   - citation-host         where a site restricts external sources, every external link obeys it
  *
  * Every threshold is per-site configuration (contentContext.editorialStandard); the defaults
  * below apply when a site declares nothing. A site may relax a default only by declaring it.
+ *
+ * KNOWN LIMITS (advisories; recorded, not fixed, per the reassessment's closure rule)
+ *   - Promotion is a word-list judgement. Neutral prose that names the brand next to "we"/"our"
+ *     ("In our archive, Avery Quill is listed as editor") reads as promotion; advice that uses a
+ *     call-to-action phrase for something else ("sign up for county emergency alerts") counts;
+ *     promotion phrased without a listed cue is missed.
+ *   - Title coverage compares one-ending stems. An irregular form ("ran" for "running") is not
+ *     covered, and two unrelated words that share a stem after one ending is removed can match.
+ *   - Code spans are scanned as text: a URL shown as code is refused as link-form.
  */
 
 export const DEFAULT_MAX_PROMOTIONAL_SHARE = 0.25;
@@ -35,6 +54,13 @@ export const DEFAULT_MIN_TITLE_COVERAGE = 0.6;
  * mentions a topic the title names.
  */
 export const MIN_MISSING_TITLE_TERMS = 2;
+
+/**
+ * Bodies longer than this are refused before any pattern runs, so no input can make validation
+ * slow (R03 of PR #70 measured 110 ms for 8,192 unmatched "<" under the old tag pattern). The
+ * article word limit keeps real bodies far below it.
+ */
+export const MAX_EDITORIAL_SCAN_CHARS = 200_000;
 
 /** Configuration keys a site may declare. Anything else is a typo and is refused at registration. */
 export const EDITORIAL_STANDARD_KEYS = Object.freeze([
@@ -56,8 +82,11 @@ const TITLE_STOPWORDS = new Set([
 ]);
 
 /** Calls to action that read as selling in any industry. Kept conservative on purpose. */
-const CTA_PATTERN =
-  /\b(?:sign up|buy now|order now|shop now|contact us|call us|free trial|get started today|book (?:a|an|your) (?:appointment|consultation|call|demo|session)|schedule (?:a|an|your) (?:appointment|consultation|call|demo)|our (?:services?|products?|platform|team can)|we offer)\b/i;
+const CTA_PATTERN = new RegExp(
+  /\b(?:sign up|buy now|order now|shop now|contact us|call us|free trial|get started today|book (?:a|an|your) (?:appointment|consultation|call|demo|session)|schedule (?:a|an|your) (?:appointment|consultation|call|demo)|our (?:services?|products?|platform|team can)|we offer)\b/
+    .source.replace(/ /g, "\\s+"),
+  "i",
+);
 
 /**
  * A brand mention promotes only alongside a selling cue in the same sentence: the site speaking
@@ -73,7 +102,7 @@ const OFFER_VERB =
   /^[\s,'’a-z-]{0,40}?\b(?:offers?|provides?|helps?|lets you|makes it (?:easy|simple)|handles?|simplif(?:y|ies)|saves? you|can help|will help|is here to)\b/i;
 
 /** A call to action under a negation is a warning ("Never sign up before checking"), not selling. */
-const NEGATION_BEFORE = /\b(?:never|not|don't|do not|avoid|without|before you)\s+(?:[a-z'’]+\s+){0,2}$/i;
+const NEGATION_BEFORE = /\b(?:never|not(?!\s+only\b)|don't|do not|avoid|without|before you)\s+(?:[a-z'’]+\s+){0,2}$/i;
 
 /** Any utm_* parameter, plus the click identifiers ad and mail platforms append. */
 const TRACKING_PARAM = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|_hsenc|_hsmi|yclid|igshid)$/i;
@@ -137,20 +166,171 @@ export function paragraphsOf(body) {
     .filter((p) => p && !/^#{1,6}\s/.test(p));
 }
 
-/** A Markdown reference definition: "[label]: destination". */
-const REFERENCE_DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)>?.*$/gm;
+/**
+ * The one link form an article may use (R03 of PR #70 reassessment): inline, on one line, no title,
+ * and a destination with no whitespace, parentheses, angle brackets, quotes, backticks or
+ * backslashes. Everything Markdown or HTML can render as a link in any other way is refused as
+ * link-form, so the host and tracking rules below only ever see a destination this grammar parsed
+ * exactly. Matching is linear: every class excludes its own delimiters.
+ */
+const ACCEPTED_LINK = /!?\[([^[\]\n]*)\]\(([^\s()<>"'`\\]+)\)/g;
+/** An accepted destination: an absolute http(s) URL with a host, or a root-relative path. */
+const ACCEPTED_DESTINATION = /^(?:https?:\/\/[^/?#]+(?:[/?#].*)?|\/(?!\/).*)$/i;
+/**
+ * Link syntax left in the body once the accepted links are removed. Each entry names a construct
+ * that renders, or may render, as a link: inline and reference links ("](", "]["), reference
+ * definitions ("]:", whatever line the destination is on), HTML anchors and any href attribute
+ * (data-href included: it is refused as link syntax, never read as a host), angle-bracket
+ * autolinks, and the bare URLs, www. hosts and
+ * e-mail addresses that GitHub-flavoured Markdown links automatically. The third entry marks the
+ * forms checked inside code as well; the others are checked outside code only.
+ */
+const RESIDUAL_LINK_FORMS = [
+  ["inline or reference link", /\]\(|\]\[/, true],
+  ["reference definition", /\]:/, true],
+  ["HTML link", /<a[\s>/]|href\s*=/i],
+  ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>/i],
+  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![\w.-])www\.[a-z0-9]/i],
+  ["e-mail address", /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/i],
+];
 
 /**
- * Reader-visible text: no link destinations (inline, reference definitions, href attributes, bare
- * URLs) and no HTML tags. A URL on the site's own domain is not a brand mention, and a title word
- * hidden in a link target ("/tax/law") does not cover the title (R02 of PR #70).
+ * Where the body has Markdown code: fenced blocks (``` or ~~~ with up to three spaces of indent,
+ * closed by a fence of the same character at least as long, or open to the end of the body as
+ * CommonMark renders it) and inline code spans whose opening and closing backtick runs have the
+ * same length within one paragraph. Whatever this cannot place exactly is treated as prose, so the
+ * checks that skip code fail closed: fences inside list items or block quotes, indented code, HTML
+ * <code>, and every span of a paragraph with a backslash before a backtick. Linear: each line and
+ * each backtick run is visited once.
+ * @returns {[number, number][]} [start, end) offsets into String(text), in order
+ */
+export function codeRanges(text) {
+  const src = String(text);
+  const ranges = [];
+  let fence = null;
+  let paraStart = 0;
+  let pos = 0;
+  const flush = (end) => {
+    if (end > paraStart) spanRanges(src, paraStart, end, ranges);
+  };
+  for (const line of src.split("\n")) {
+    const end = pos + line.length;
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      ranges.push([pos, end]);
+      paraStart = end + 1;
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      // A backtick fence's info string cannot contain a backtick; such a line is inline code instead.
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        flush(pos);
+        fence = open[1];
+        ranges.push([pos, end]);
+        paraStart = end + 1;
+      } else if (/^[ \t]*$/.test(line)) {
+        flush(pos);
+        paraStart = end + 1;
+      }
+    }
+    pos = end + 1;
+  }
+  if (!fence) flush(src.length);
+  return ranges.sort((x, y) => x[0] - y[0]);
+}
+
+function spanRanges(src, start, end, out) {
+  const para = src.slice(start, end);
+  if (!para.includes("`") || para.includes("\\`")) return;
+  const runs = [...para.matchAll(/`+/g)].map((m) => ({ at: m.index, len: m[0].length }));
+  // For each run length, the indices of the runs of that length in order. The closing run for an
+  // opener is the next run of the same length, found by advancing a pointer, never by rescanning.
+  const byLength = new Map();
+  runs.forEach((r, i) => {
+    if (!byLength.has(r.len)) byLength.set(r.len, []);
+    byLength.get(r.len).push(i);
+  });
+  const next = new Map();
+  let i = 0;
+  while (i < runs.length) {
+    const run = runs[i];
+    const same = byLength.get(run.len);
+    let p = next.get(run.len) ?? 0;
+    while (p < same.length && same[p] <= i) p += 1;
+    next.set(run.len, p);
+    if (p >= same.length) {
+      i += 1; // no closing run: these backticks are literal text
+      continue;
+    }
+    const close = runs[same[p]];
+    out.push([start + run.at, start + close.at + close.len]);
+    i = same[p] + 1;
+  }
+}
+
+/** `text` with every code range blanked to spaces (newlines kept), so offsets are unchanged. */
+export function withoutCode(text) {
+  const src = String(text);
+  let out = "";
+  let from = 0;
+  for (const [s, e] of codeRanges(src)) {
+    out += src.slice(from, s) + src.slice(s, e).replace(/[^\n]/g, " ");
+    from = e;
+  }
+  return out + src.slice(from);
+}
+
+/**
+ * Parse the body's links against the accepted grammar.
+ * @returns {{links: {text: string, destination: string, raw: string}[], refused: {form: string, sample: string}[]}}
+ *   `links` are accepted-form links (destination decoded); `refused` lists every other link
+ *   construct, including an accepted-form link whose destination is not http(s) or root-relative.
+ */
+export function parseLinks(body) {
+  const text = String(body);
+  const links = [];
+  const refused = [];
+  // Every estate renderer turns [text](url) into a link even inside a code span, so link syntax is
+  // parsed in code too. Replacements keep the length, so code offsets still line up with the residue.
+  const residue = text.replace(ACCEPTED_LINK, (raw, label, dest) => {
+    const destination = decodeEntities(dest);
+    if (ACCEPTED_DESTINATION.test(destination)) links.push({ text: label, destination, raw });
+    else refused.push({ form: "unsupported destination", sample: raw });
+    return ` ${label}`.padEnd(raw.length, " ");
+  });
+  // Code is shown as text: an HTML, autolink, bare-URL or e-mail example inside code is not a link
+  // (R04 of PR #70: published technical articles show HTML and URL examples in code).
+  let outsideCode = "";
+  let from = 0;
+  for (const [s, e] of codeRanges(text)) {
+    outsideCode += residue.slice(from, s) + residue.slice(s, e).replace(/[^\n]/g, " ");
+    from = e;
+  }
+  outsideCode += residue.slice(from);
+  for (const [form, re, inCode] of RESIDUAL_LINK_FORMS) {
+    // Entity-decoded too: "https&#58;//host" can still be auto-linked by a renderer.
+    const decoded = decodeEntities(inCode ? residue : outsideCode);
+    const m = re.exec(decoded);
+    if (m) refused.push({ form, sample: decoded.slice(Math.max(0, m.index - 20), m.index + 40).replace(/\s+/g, " ").trim() });
+  }
+  return { links, refused };
+}
+
+/**
+ * Reader-visible text: accepted links become their text; reference definitions (and an indented
+ * destination on the next line), other link destinations, HTML tags and bare URLs are removed. A
+ * URL on the site's own domain is not a brand mention, and a title word hidden in a link target
+ * ("/tax/law") does not cover the title (R02, R03 of PR #70). Every pattern is linear: the tag
+ * pattern cannot cross another "<", so unmatched "<" cost one step each.
  */
 export function visibleText(text) {
   return String(text)
-    .replace(REFERENCE_DEFINITION, " ")
-    .replace(/\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+["'][^"']*["'])?\s*\)/g, "]")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\b(?:https?:)?\/\/[^\s)<>"'\]]+/gi, " ");
+    .replace(ACCEPTED_LINK, " $1 ")
+    .replace(/^.*\]:.*(?:\n[ \t]+\S.*)?$/gm, " ")
+    .replace(/\]\([^)\n]*\)?/g, "]")
+    .replace(/<[^<>]*>/g, " ")
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s)<>"'\]]+/gi, " ")
+    .replace(/(?<![\w.-])www\.[^\s)<>"'\]]+/gi, " ");
 }
 
 /**
@@ -185,18 +365,22 @@ export function isPromotional(paragraph, brandPatterns) {
 
 /**
  * Reduce a word to a comparison stem by removing one common ending, so "taxes"/"tax",
- * "policies"/"policy", "filing"/"file" and "violations"/"violation" compare equal while
- * "contractual"/"contractor", "constraints"/"construction", "costume"/"cost" and
- * "cheated"/"heat" do not. Both the title word and each body word go through the same function,
- * and the comparison is equality, never a prefix (R02 of PR #70 reproduced six-letter prefix
- * matches between unrelated words).
+ * "policies"/"policy", "filing"/"file", "running"/"run" and "violations"/"violation" compare equal
+ * while "contractual"/"contractor", "constraints"/"construction", "costume"/"cost",
+ * "county"/"count" and "battery"/"batter" do not. A final "y" or "ies" becomes "i" (so the "y" of
+ * "county" is kept, R03 of PR #70), and a doubled consonant left by "-ing", "-ed" or "-er" is
+ * undoubled ("runn" -> "run"). Both the title word and each body word go through the same function,
+ * and the comparison is equality, never a prefix.
  */
-const ENDINGS = ["ations", "ation", "ments", "ment", "ings", "ing", "ions", "ion", "ies", "ers", "er", "ed", "es", "ly", "y", "e", "s"];
+const ENDINGS = ["ations", "ation", "ments", "ment", "ings", "ing", "ions", "ion", "ies", "ers", "er", "ed", "es", "y", "e", "s"];
+const UNDOUBLE_AFTER = new Set(["ings", "ing", "ers", "er", "ed"]);
 export function stem(word) {
   let w = String(word).toLowerCase().replace(/['’]s$/, "").replace(/['’-]/g, "");
   for (const end of ENDINGS) {
     if (w.endsWith(end) && w.length - end.length >= 3 && !(end === "s" && /(?:ss|us|is)$/.test(w))) {
       w = w.slice(0, -end.length);
+      if (end === "ies" || end === "y") w += "i";
+      else if (UNDOUBLE_AFTER.has(end) && /([b-df-hj-km-np-rtv-z])\1$/.test(w) && !/(?:ll|ss|zz)$/.test(w)) w = w.slice(0, -1);
       break;
     }
   }
@@ -215,14 +399,25 @@ function titleTerms(title) {
 
 /**
  * The stems a body offers for title coverage: every visible word, plus every run of two or three
- * consecutive words joined, so a hyphenated title term ("x-ray", "e-commerce") is covered by
- * "x ray", "x-ray", "xray" or "ecommerce".
+ * consecutive alphabetic words in the same clause joined, so a hyphenated title term ("x-ray",
+ * "e-commerce") is covered by "x ray", "x-ray", "xray" or "ecommerce", and a hyphenated body token
+ * ("1099-K") by itself. Separate numbers are never joined and no join crosses punctuation, so
+ * "20. 26" does not cover "2026" (R03 of PR #70).
  */
 export function bodyStems(body) {
-  const words = visibleText(body).toLowerCase().replace(/’/g, "'").split(/[^a-z0-9']+/).map((w) => w.replace(/^'+|'+$/g, "")).filter(Boolean);
   const stems = new Set();
-  for (let i = 0; i < words.length; i++) {
-    for (let n = 1; n <= 3 && i + n <= words.length; n++) stems.add(stem(words.slice(i, i + n).join("")));
+  for (const clause of visibleText(body).toLowerCase().replace(/’/g, "'").split(/[.!?;:,()[\]{}"“”\n]+/)) {
+    const tokens = clause.split(/[^a-z0-9'-]+/).map((w) => w.replace(/^['-]+|['-]+$/g, "")).filter(Boolean);
+    // A hyphenated token ("1099-k", "x-ray") is one written word: its joined form always counts.
+    for (const t of tokens) if (t.includes("-")) stems.add(stem(t.replace(/-/g, "")));
+    const words = tokens.flatMap((w) => w.split("-")).filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      stems.add(stem(words[i]));
+      for (let n = 2; n <= 3 && i + n <= words.length; n++) {
+        const run = words.slice(i, i + n);
+        if (run.every((w) => /^[a-z]+$/.test(w))) stems.add(stem(run.join("")));
+      }
+    }
   }
   return stems;
 }
@@ -241,22 +436,9 @@ export function decodeEntities(value) {
   });
 }
 
-/**
- * Every link target in the body: inline Markdown links (one level of parentheses inside the
- * destination, "/guide_(archive)?x"), Markdown reference definitions ("[source]: //host/x"), href
- * attributes quoted or not, and bare URLs. Trailing sentence punctuation is not part of a bare URL
- * ("see https://records.gov."). HTML character references are decoded, so "&amp;utm_source" is
- * read as the tracking parameter it is (R02 of PR #70).
- */
+/** The decoded destinations of the body's accepted-form links (see parseLinks). */
 export function linksOf(body) {
-  const text = String(body);
-  const found = new Set();
-  const add = (v) => { if (v) found.add(decodeEntities(v)); };
-  for (const m of text.matchAll(/\]\(\s*<?((?:[^()\s<>]|\([^()\s]*\))+)>?(?:\s+["'][^"']*["'])?\s*\)/g)) add(m[1]);
-  for (const m of text.matchAll(REFERENCE_DEFINITION)) add(m[1]);
-  for (const m of text.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3]);
-  for (const m of text.matchAll(/\bhttps?:\/\/[^\s)<>"'\]]+/gi)) add(m[0].replace(/[.,;:!?]+$/, ""));
-  return [...found];
+  return [...new Set(parseLinks(body).links.map((l) => l.destination))];
 }
 
 /** @deprecated kept for callers of 0.38.0 prereleases; use linksOf. */
@@ -267,19 +449,36 @@ function hostMatches(host, entry) {
   return s !== "" && (host === s || host.endsWith(`.${s}`));
 }
 
-function issue(code, message, detail) {
-  return detail === undefined ? { code, message } : { code, message, detail };
+function finding(severity, code, message, detail) {
+  return detail === undefined ? { code, severity, message } : { code, severity, message, detail };
+}
+const error = (...a) => finding("error", ...a);
+const advisory = (...a) => finding("advisory", ...a);
+
+/** True when `host` is the site's own host or one of its subdomains. */
+function isOwnHost(host, siteHost) {
+  return Boolean(siteHost) && (host === siteHost || host.endsWith(`.${siteHost}`));
 }
 
 /**
- * @returns {{code:string,message:string,detail?:unknown}[]} issues; empty when the article passes.
+ * @returns {{code:string,severity:"error"|"advisory",message:string,detail?:unknown}[]} every
+ *   finding; empty when the article passes. validateArticle blocks on errors and reports
+ *   advisories as warnings.
  */
 export function checkEditorialStandard({ article, site }) {
   const std = resolveStandard(site);
-  const issues = [];
+  const findings = [];
   const body = String(article.body ?? "");
+  if (body.length > MAX_EDITORIAL_SCAN_CHARS) {
+    return [error(
+      "editorial-scan-limit",
+      `The body is ${body.length} characters; the editorial check scans at most ${MAX_EDITORIAL_SCAN_CHARS}.`,
+      body.length,
+    )];
+  }
 
-  // title-promise: the BODY's reader-visible text must cover the title's terms. The existing
+  // ── advisories ────────────────────────────────────────────────────────────
+  // title-promise: the BODY's reader-visible text should cover the title's terms. The existing
   // topic-drift check reads title + meta + body together, so a keyword placed only in the title
   // satisfies it; a word only inside a link destination does not count here either.
   const terms = titleTerms(article.title ?? "");
@@ -288,10 +487,10 @@ export function checkEditorialStandard({ article, site }) {
     const missing = terms.filter((t) => !termCovered(t, stems));
     const coverage = (terms.length - missing.length) / terms.length;
     if (coverage < std.minTitleCoverage && missing.length >= MIN_MISSING_TITLE_TERMS) {
-      issues.push(issue(
+      findings.push(advisory(
         "title-promise",
-        `The body does not deliver what the title names: ${missing.join(", ")} never appear in it ` +
-          `(${Math.round(coverage * 100)}% of title terms covered, ${Math.round(std.minTitleCoverage * 100)}% required).`,
+        `The body may not deliver what the title names: ${missing.join(", ")} never appear in it ` +
+          `(${Math.floor(coverage * 100)}% of title terms covered, ${Math.floor(std.minTitleCoverage * 100)}% expected).`,
         missing,
       ));
     }
@@ -300,53 +499,74 @@ export function checkEditorialStandard({ article, site }) {
   const paras = paragraphsOf(body);
   if (paras.length > 0) {
     if (!std.allowPromotionalOpening && isPromotional(paras[0], std.brandPatterns)) {
-      issues.push(issue(
+      findings.push(advisory(
         "promotional-opening",
-        "The opening paragraph promotes the site. Open with the answer or the information the title promises.",
+        "The opening paragraph appears to promote the site. Open with the answer or the information the title promises.",
       ));
     }
     const promo = paras.filter((p) => isPromotional(p, std.brandPatterns)).length;
     const share = promo / paras.length;
     if (share > std.maxPromotionalShare) {
-      issues.push(issue(
+      findings.push(advisory(
         "promotional-share",
-        `${promo} of ${paras.length} body paragraphs promote the site (${Math.round(share * 100)}%); ` +
-          `at most ${Math.round(std.maxPromotionalShare * 100)}% may.`,
+        `${promo} of ${paras.length} body paragraphs appear to promote the site (${Math.floor(share * 100)}%); ` +
+          `the site's limit is ${Math.floor(std.maxPromotionalShare * 100)}%.`,
         { promotional: promo, paragraphs: paras.length },
       ));
     }
   }
 
-  // Relative and protocol-relative links resolve against the site itself, so "/guide?utm_source=x"
-  // is checked for tracking and "//rival.example" is checked as the external host it is.
+  // ── errors: links ─────────────────────────────────────────────────────────
+  const { links, refused } = parseLinks(body);
+  for (const r of refused) {
+    findings.push(error(
+      "link-form",
+      `Unsupported link syntax (${r.form}): "${r.sample}". Use only [text](https://host/path) or [text](/path) on one line.`,
+      r.form,
+    ));
+  }
+  // Root-relative links resolve against the site itself, so "/guide?utm_source=x" is checked for
+  // tracking. Protocol-relative "//host" never reaches here: the grammar refuses it.
   const base = `https://${std.siteHost || "site.invalid"}/`;
-  for (const raw of linksOf(body)) {
+  for (const { destination } of links) {
     let parsed;
-    try { parsed = new URL(raw, base); } catch { continue; }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+    try { parsed = new URL(destination, base); } catch {
+      findings.push(error("link-form", `Link destination is not a valid URL: ${destination}`, "invalid URL"));
+      continue;
+    }
     const host = normalizeHost(parsed.hostname);
     const tracking = [...parsed.searchParams.keys()].filter((k) => TRACKING_PARAM.test(k));
     if (tracking.length > 0) {
-      issues.push(issue("tracking-link", `Link carries tracking parameters (${tracking.join(", ")}): ${raw}`, raw));
+      findings.push(error("tracking-link", `Link carries tracking parameters (${tracking.join(", ")}): ${destination}`, destination));
     }
     // The site's own host (and its subdomains) is always allowed, whatever the lists say.
-    if (std.siteHost && (host === std.siteHost || host.endsWith(`.${std.siteHost}`))) continue;
+    if (isOwnHost(host, std.siteHost)) continue;
     if (std.competitorHosts.some((c) => hostMatches(host, c))) {
-      issues.push(issue("competitor-link", `Link to a declared competitor: ${host}`, host));
+      // One refusal per link: a competitor is never also reported as an unlisted citation host.
+      findings.push(error("competitor-link", `Link to a declared competitor: ${host}`, host));
+      continue;
     }
     if (std.citationHosts && !std.citationHosts.some((c) => hostMatches(host, c))) {
-      issues.push(issue(
+      findings.push(error(
         "citation-host",
-        `External link to ${host} is outside this site's allowed sources (${std.citationHosts.join(", ")}).`,
+        std.citationHosts.length === 0
+          ? `External link to ${host}; this site allows no external links.`
+          : `External link to ${host} is outside this site's allowed sources (${std.citationHosts.join(", ")}).`,
         host,
       ));
     }
   }
-  return issues;
+  return findings;
 }
 
-/** Registration-time validation of the optional editorialStandard block. Returns an error string or null. */
-export function editorialStandardError(cfg) {
+/**
+ * Registration-time validation of the optional editorialStandard block. Returns an error string
+ * or null. With the site's domain it also refuses a contradictory policy (R03 of PR #70): a
+ * competitor entry naming the site's own host (own-host links are always allowed, so the entry
+ * could never apply and the prompt would forbid what validation permits), and a citation entry
+ * every host of which is a declared competitor (the prompt would offer a source that is refused).
+ */
+export function editorialStandardError(cfg, domain) {
   if (cfg === undefined) return null;
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return "contentContext.editorialStandard must be an object";
   const unknown = Object.keys(cfg).filter((k) => !EDITORIAL_STANDARD_KEYS.includes(k));
@@ -372,6 +592,18 @@ export function editorialStandardError(cfg) {
     const v = cfg[key];
     if (v !== undefined && (!Array.isArray(v) || v.some((s) => typeof s !== "string" || !HOST_ENTRY.test(s)))) {
       return `editorialStandard.${key} must be an array of host names or ".suffix" entries (no scheme, path or spaces)`;
+    }
+  }
+  const competitors = cfg.competitorHosts ?? [];
+  const siteHost = normalizeHost(domain);
+  const ownEntry = competitors.find((c) => siteHost && (hostMatches(siteHost, c) || hostMatches(normalizeHost(c.replace(/^\./, "")), siteHost)));
+  if (ownEntry !== undefined) {
+    return `editorialStandard.competitorHosts entry "${ownEntry}" overlaps the site's own host ${siteHost} or its subdomains, which are always allowed`;
+  }
+  for (const c of cfg.citationHosts ?? []) {
+    const covered = competitors.find((k) => hostMatches(normalizeHost(c.replace(/^\./, "")), k));
+    if (covered !== undefined) {
+      return `editorialStandard.citationHosts entry "${c}" is entirely inside competitorHosts entry "${covered}"; no link to it could pass`;
     }
   }
   return null;

@@ -23,7 +23,7 @@
  */
 
 import { slugify, MIN_H2_COUNT, BODY_MIN_WORDS } from "./validators.js";
-import { resolveStandard } from "./editorialStandard.js";
+import { normalizeHost, resolveStandard } from "./editorialStandard.js";
 
 /**
  * The response contract.
@@ -137,11 +137,39 @@ export function isUnfundedResponse(status, body) {
  * site-coded: every site-specific value arrives through `site`.
  */
 /**
- * The READER VALUE lines, built from the site's resolved editorial standard so the prompt never
- * claims a rule the validator does not apply to this site, and never asks for something the site's
- * policy forbids (independent review R02 of PR #70: with citationHosts [] the prompt still asked for
- * primary-source links that the validator then rejects; with the promotion rules relaxed it still
- * presented them as enforced).
+ * The LINKS lines: the rules validation enforces, built from the site's resolved editorial
+ * standard so the prompt never forbids what validation permits or offers what it refuses
+ * (independent review R03 of PR #70: a competitor list naming the site's own host was printed as
+ * forbidden although own-host links always pass).
+ */
+export function linkPolicyLines(site) {
+  const std = resolveStandard(site);
+  const lines = [
+    "- write every link as [text](https://host/path) or [text](/path), on one line, with no title and no spaces, " +
+      "parentheses or angle brackets in the destination; no bare URLs, www. addresses, e-mail addresses, " +
+      "reference-style links, HTML links or <...> links; put example addresses, URLs and markup inside `code`",
+    "- links carry no tracking parameters (utm_*, gclid, fbclid and similar click identifiers)",
+  ];
+  if (std.siteHost) lines.push(`- links to ${std.siteHost} and its subdomains are always allowed`);
+  if (std.citationHosts === null) {
+    lines.push("- cite authoritative primary sources for facts and figures where they exist");
+  } else if (std.citationHosts.length === 0) {
+    lines.push(`- no other external links: name sources in the text without linking to them`);
+  } else {
+    lines.push(`- cite primary sources for facts and figures; other external links may point only to: ${std.citationHosts.join(", ")}`);
+  }
+  const ownHost = (c) => std.siteHost && normalizeHost(c.replace(/^\./, "")) &&
+    (std.siteHost === normalizeHost(c.replace(/^\./, "")) || std.siteHost.endsWith(`.${normalizeHost(c.replace(/^\./, ""))}`) ||
+      normalizeHost(c.replace(/^\./, "")).endsWith(`.${std.siteHost}`));
+  const competitors = std.competitorHosts.filter((c) => !ownHost(c));
+  if (competitors.length) lines.push(`- never link to: ${competitors.join(", ")}`);
+  return lines;
+}
+
+/**
+ * The READER VALUE lines: editorial advice that is reported, never enforced (title coverage and
+ * promotion are advisories since the R03 reassessment of PR #70). Built from the same resolved
+ * standard, and percentages are floored so a 0.999 limit reads "99%", not "100%".
  */
 export function readerValueLines(site) {
   const std = resolveStandard(site);
@@ -149,7 +177,7 @@ export function readerValueLines(site) {
   const share = std.maxPromotionalShare;
   const lines = ["- write for a reader who will never buy anything here: the article must be useful on its own"];
   if (std.minTitleCoverage > 0) {
-    lines.push("- deliver exactly what the title promises; every important word of the title must be covered in the body text");
+    lines.push("- deliver what the title promises: explain each important word of the title in the body text");
   }
   if (!std.allowPromotionalOpening) {
     lines.push("- open with the answer or the key information, not with the site, the business or a call to action");
@@ -157,18 +185,8 @@ export function readerValueLines(site) {
   if (share < 1) {
     lines.push(share === 0
       ? `- do not promote ${name} or its services anywhere in the body`
-      : `- mention ${name} or its services at most briefly, near the end; no more than ${Math.round(share * 100)}% of paragraphs may promote it`);
+      : `- mention ${name} or its services at most briefly, near the end; keep promotion to at most ${Math.floor(share * 100)}% of paragraphs`);
   }
-  if (std.citationHosts === null) {
-    lines.push("- cite authoritative primary sources for facts and figures where they exist");
-  } else if (std.citationHosts.length === 0) {
-    lines.push("- this site allows no external links: name sources in the text without linking to them");
-  } else {
-    lines.push(`- cite primary sources for facts and figures; external links may point only to: ${std.citationHosts.join(", ")}`);
-  }
-  lines.push(std.competitorHosts.length
-    ? `- links carry no tracking parameters (utm_*, gclid, fbclid) and never point to: ${std.competitorHosts.join(", ")}`
-    : "- links carry no tracking parameters (utm_*, gclid, fbclid)");
   return lines;
 }
 
@@ -203,7 +221,10 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
     "- forbidden everywhere: cure, cures, guarantee, guaranteed, miracle, clinically proven, FDA approved",
     "- make no claim you cannot support; do not invent statistics, studies, names, or outcomes",
     "",
-    "READER VALUE. This site's policy; an article that breaks a checked rule here is rejected:",
+    "LINKS. Checked; an article that breaks one of these is rejected:",
+    ...linkPolicyLines(site),
+    "",
+    "READER VALUE. Reviewed, not a rejection rule; departures are reported with the article:",
     ...readerValueLines(site),
     "",
     history.titles.length
@@ -287,21 +308,19 @@ export const CORRECTION_INSTRUCTIONS = {
   "duplicate-title": () => "DUPLICATE: that title is already published. Choose a different angle.",
   "duplicate-slug": () => "DUPLICATE: that slug is already published. Choose a different angle.",
   "placeholder-residue": () => "PLACEHOLDER: remove template or model residue and write the real text.",
-  "title-promise": (issue) =>
-    `TITLE PROMISE: the body never covers ${detailText(issue.detail, "some terms")}, which the title names. ` +
-    "Either explain those things substantively in the body or retitle to what the body actually covers.",
-  "promotional-opening": () =>
-    "OPENING: the first paragraph promotes the site. Rewrite it to give the reader the answer or the " +
-    "key information the title promises. Move any mention of the site to a brief closing note.",
-  "promotional-share": (issue) =>
-    `PROMOTION: ${countText(issue.detail, "promotional", "too many")} of ${countText(issue.detail, "paragraphs", "the")} paragraphs ` +
-    "promote the site. Replace promotional sentences with useful information for someone who will " +
-    "never buy; keep at most one brief mention near the end.",
+  // title-promise, promotional-opening and promotional-share are advisories: they are reported
+  // with the article and never reach a repair prompt, so they have no correction here.
   "tracking-link": (issue) => `LINKS: remove tracking parameters from ${detailText(issue.detail, "the flagged link")}.`,
   "competitor-link": (issue) => `LINKS: remove the link to ${detailText(issue.detail, "the flagged host")}; it is a competitor.`,
   "citation-host": (issue) =>
     `SOURCES: the link to ${detailText(issue.detail, "the flagged host")} is not an allowed source for this site. Cite an allowed ` +
     "authoritative source instead, or remove the link.",
+  "link-form": (issue) =>
+    `LINK FORM: ${detailText(issue.detail, "a link")} is not allowed. Write every link as [text](https://host/path) or ` +
+    "[text](/path) on one line, with no title and no spaces, parentheses or angle brackets in the destination. " +
+    "Do not write bare URLs, www. addresses, e-mail addresses, reference-style links or HTML links; " +
+    "put an example address, URL or markup inside `code`.",
+  "editorial-scan-limit": () => "LENGTH: the body is far too long. Rewrite it within the stated word range.",
 };
 
 /**

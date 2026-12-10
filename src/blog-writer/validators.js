@@ -88,7 +88,7 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
     }
   }
   if (issues.length > 0) {
-    return { ok: false, issues };
+    return { ok: false, issues, warnings: [] };
   }
 
   // Unsupported fields are a contract breach, not a curiosity: they mean the
@@ -207,12 +207,16 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
   }
 
   // ── editorial standard ───────────────────────────────────────────────────
-  // Reader value before promotion: title delivered by the body, an informative
-  // opening, proportionate promotion, clean and permitted links. Per-site
-  // thresholds live in contentContext.editorialStandard; see editorialStandard.js.
-  issues.push(...checkEditorialStandard({ article, site }));
+  // Errors (link form, tracking, competitor and citation hosts) block like any
+  // other issue. Advisories (title coverage, promotional opening and share) are
+  // returned as `warnings` and never decide `ok`; see editorialStandard.js for
+  // why. Per-site thresholds live in contentContext.editorialStandard.
+  const warnings = [];
+  for (const f of checkEditorialStandard({ article, site })) {
+    (f.severity === "advisory" ? warnings : issues).push(f);
+  }
 
-  return { ok: issues.length === 0, issues };
+  return { ok: issues.length === 0, issues, warnings };
 }
 
 /** Image acceptance, kept beside article validation so both fail the same way. */

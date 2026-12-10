@@ -97,7 +97,7 @@ export function validateRegistration(site) {
       throw new RegistrationError(site.siteId, "prohibitedTerms entries must be non-empty strings");
     }
   }
-  const editorialError = editorialStandardError(ctx.editorialStandard);
+  const editorialError = editorialStandardError(ctx.editorialStandard, site.domain);
   if (editorialError) throw new RegistrationError(site.siteId, editorialError);
 
   const image = site.imagePolicy;

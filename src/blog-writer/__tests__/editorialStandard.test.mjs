@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 
 import { validateArticle } from "../validators.js";
 import { validateRegistration, RegistrationError } from "../registry.js";
-import { buildPrompt, buildRepairPrompt, CORRECTION_INSTRUCTIONS, readerValueLines } from "../generator.js";
+import { buildPrompt, buildRepairPrompt, CORRECTION_INSTRUCTIONS, linkPolicyLines, readerValueLines } from "../generator.js";
 import {
   brandPattern,
   brandTermsFor,
@@ -25,9 +25,12 @@ import {
   editorialStandardError,
   isPromotional,
   linksOf,
+  MAX_EDITORIAL_SCAN_CHARS,
   paragraphsOf,
+  parseLinks,
   resolveStandard,
   stem,
+  codeRanges,
 } from "../editorialStandard.js";
 
 const SITE = {
@@ -90,16 +93,21 @@ const APPROVED_SHAPE = article({
   title: "2026 water heater rules: new tank and heat pump limits",
   paragraphs: [
     "The 2026 rules for residential water heaters set new limits for tank and heat pump models. " +
-      "See https://www.energy.gov/example-rule for the rule.",
+      "See [the rule](https://www.energy.gov/example-rule) for the text.",
     ...Array.from({ length: 14 }, (_, i) =>
       filler(i % 2 ? "the new tank limits for water heaters" : "the new heat pump limits for water heaters")),
   ],
 });
 
-test("REGRESSION (denied 2026-12-10): a draft that opens with the brand and half-promotes fails", () => {
-  const codes = validateArticle({ article: DENIED_SHAPE, site: SITE, history: NO_HISTORY }).issues.map((i) => i.code);
-  assert.ok(codes.includes("promotional-opening"), codes.join(","));
-  assert.ok(codes.includes("promotional-share"), codes.join(","));
+test("REGRESSION (denied 2026-12-10): a draft that opens with the brand and half-promotes is reported, not blocked", () => {
+  // Advisory since the R03 reassessment of PR #70: the customer's approval gate decides; the
+  // finding travels with the draft so the reviewer sees it.
+  const result = validateArticle({ article: DENIED_SHAPE, site: SITE, history: NO_HISTORY });
+  const warned = result.warnings.map((i) => i.code);
+  assert.ok(warned.includes("promotional-opening"), warned.join(","));
+  assert.ok(warned.includes("promotional-share"), warned.join(","));
+  assert.ok(!result.issues.some((i) => i.severity === "advisory"), "no advisory reaches issues");
+  assert.ok(result.warnings.every((w) => w.severity === "advisory"));
 });
 
 test("the denied-shape fixture measures what it claims: 2 of 4 body paragraphs promotional", () => {
@@ -121,8 +129,9 @@ test("the approved-shape fixture measures what it claims: 0 of 15 body paragraph
 });
 
 test("REGRESSION (approved 2026-12-10): the reader-first replacement passes the editorial standard", () => {
-  const issues = checkEditorialStandard({ article: APPROVED_SHAPE, site: SITE });
-  assert.deepEqual(issues, []);
+  assert.deepEqual(checkEditorialStandard({ article: APPROVED_SHAPE, site: SITE }), []);
+  const result = validateArticle({ article: APPROVED_SHAPE, site: SITE, history: NO_HISTORY });
+  assert.deepEqual(result.warnings, []);
 });
 
 test("title-promise: a term that appears only in the title fails", () => {
@@ -169,19 +178,22 @@ test("links: tracking parameters, competitors and disallowed citation hosts fail
   const a = {
     title: "Water heater permits",
     body:
-      "## A\n\nWater heater permits are covered at https://www.energy.gov/x?utm_source=blog and " +
-      "https://rivalplumbing.com/guide and https://example.org/info. Our own page https://www.exampleplumbing.com/permits is fine.",
+      "## A\n\nWater heater permits are covered by [the agency](https://www.energy.gov/x?utm_source=blog), " +
+      "[a rival](https://rivalplumbing.com/guide) and [a blog](https://example.org/info). " +
+      "[Our own page](https://www.exampleplumbing.com/permits) is fine.",
   };
-  const codes = checkEditorialStandard({ article: a, site }).map((i) => `${i.code}:${i.detail}`);
+  const findings = checkEditorialStandard({ article: a, site });
+  const codes = findings.map((i) => `${i.code}:${i.detail}`);
   assert.ok(codes.includes("tracking-link:https://www.energy.gov/x?utm_source=blog"), codes.join(" "));
   assert.ok(codes.includes("competitor-link:rivalplumbing.com"), codes.join(" "));
   assert.ok(codes.includes("citation-host:example.org"), codes.join(" "));
   assert.ok(!codes.some((c) => c.endsWith("exampleplumbing.com")), "the site's own host is always allowed");
+  assert.ok(findings.filter((f) => /link|citation/.test(f.code)).every((f) => f.severity === "error"));
 });
 
 test("a site that declares no citation hosts may cite any non-competitor source", () => {
   const site = { ...SITE, contentContext: { ...SITE.contentContext, editorialStandard: undefined } };
-  const a = { title: "Water heater permits", body: "## A\n\nWater heater permits: https://example.org/info." };
+  const a = { title: "Water heater permits", body: "## A\n\nWater heater permits: [details](https://example.org/info)." };
   assert.deepEqual(checkEditorialStandard({ article: a, site }).filter((i) => i.code === "citation-host"), []);
 });
 
@@ -245,7 +257,7 @@ test("registration refuses a malformed editorialStandard on an otherwise valid s
   }
 });
 
-test("the prompt asks for reader value and the declared citation hosts", () => {
+test("the prompt separates checked link rules from advisory reader value", () => {
   const prompt = buildPrompt({
     site: SITE,
     keyword: "water heater rules",
@@ -253,15 +265,23 @@ test("the prompt asks for reader value and the declared citation hosts", () => {
     history: NO_HISTORY,
     constraints: { titleMin: 20, titleMax: 70, metaMin: 70, metaMax: 160, bodyMinWords: 400, bodyMaxWords: 2500, minH2Count: 3 },
   });
-  assert.match(prompt, /deliver exactly what the title promises/);
-  assert.match(prompt, /never buy anything here/);
-  assert.match(prompt, /external links may point only to: \.gov, \.mil/);
+  const links = prompt.indexOf("LINKS. Checked");
+  const reader = prompt.indexOf("READER VALUE. Reviewed, not a rejection rule");
+  assert.ok(links >= 0 && reader > links, "both blocks present, links first");
+  assert.match(prompt.slice(links, reader), /external links may point only to: \.gov, \.mil/);
+  assert.match(prompt.slice(links, reader), /\[text\]\(https:\/\/host\/path\)/);
+  assert.match(prompt.slice(links, reader), /links to exampleplumbing\.com and its subdomains are always allowed/);
+  assert.match(prompt.slice(reader), /deliver what the title promises/);
+  assert.match(prompt.slice(reader), /never buy anything here/);
 });
 
-test("every new issue code has a typed correction", () => {
-  for (const code of ["title-promise", "promotional-opening", "promotional-share", "tracking-link", "competitor-link", "citation-host"]) {
+test("every blocking editorial code has a typed correction; advisory codes have none", () => {
+  for (const code of ["link-form", "tracking-link", "competitor-link", "citation-host", "editorial-scan-limit"]) {
     assert.equal(typeof CORRECTION_INSTRUCTIONS[code], "function", code);
     assert.ok(CORRECTION_INSTRUCTIONS[code]({ code, detail: ["x"] }).length > 20, code);
+  }
+  for (const code of ["title-promise", "promotional-opening", "promotional-share"]) {
+    assert.equal(CORRECTION_INSTRUCTIONS[code], undefined, `${code} is advisory and never repaired`);
   }
 });
 
@@ -298,25 +318,29 @@ test("title-promise: hyphenated terms match spaced and joined forms; three-lette
   assert.deepEqual(issue.detail, ["tax", "law"]);
 });
 
-test("links: relative, protocol-relative, uppercase and punctuated links are all checked", () => {
+test("links: relative and uppercase accepted links are checked; protocol-relative and bare URLs are link-form", () => {
   const site = {
     ...SITE,
-    contentContext: { ...SITE.contentContext, editorialStandard: { citationHosts: [".gov", "www.archives.example"], competitorHosts: ["rival.example", "exampleplumbing.com"] } },
+    contentContext: { ...SITE.contentContext, editorialStandard: { citationHosts: [".gov", "www.archives.example"], competitorHosts: ["rival.example"] } },
   };
   const body =
-    "## A\n\nRead [our guide](/guide?utm_source=blog) and [theirs](//rival.example/guide). " +
-    "Also HTTPS://Rival.Example/x?utm_campaign2=y and the rule at https://records.gov. " +
-    "Older copies live at https://archives.example/1990 and [ours](https://www.exampleplumbing.com/permits).";
-  const found = linksOf(body);
-  assert.ok(found.includes("/guide?utm_source=blog") && found.includes("//rival.example/guide"), found.join(" "));
-  assert.ok(found.includes("https://records.gov"), "trailing sentence punctuation is not part of the URL");
+    "## A\n\nRead [our guide](/guide?utm_source=blog) and [theirs](HTTPS://Rival.Example/x?utm_campaign2=y). " +
+    "The rule is at [records](https://records.gov), older copies at [archives](https://archives.example/1990) " +
+    "and [ours](https://www.exampleplumbing.com/permits).";
+  assert.deepEqual(linksOf(body), [
+    "/guide?utm_source=blog", "HTTPS://Rival.Example/x?utm_campaign2=y", "https://records.gov",
+    "https://archives.example/1990", "https://www.exampleplumbing.com/permits",
+  ]);
   const issues = checkEditorialStandard({ article: { title: "Permits", body }, site }).map((i) => `${i.code}:${i.detail}`);
   assert.ok(issues.includes("tracking-link:/guide?utm_source=blog"), issues.join(" "));
   assert.ok(issues.includes("tracking-link:HTTPS://Rival.Example/x?utm_campaign2=y"), issues.join(" "));
   assert.ok(issues.includes("competitor-link:rival.example"), issues.join(" "));
   assert.ok(!issues.some((c) => c.startsWith("citation-host:records.gov")), issues.join(" "));
   assert.ok(!issues.some((c) => c.startsWith("citation-host:archives.example")), "a www. allowlist entry matches the bare host");
-  assert.ok(!issues.some((c) => /exampleplumbing\.com/.test(c)), "the site's own host wins over its own competitor entry");
+  assert.ok(!issues.some((c) => c.startsWith("link-form")), issues.join(" "));
+  for (const bad of ["[theirs](//rival.example/guide)", "See https://records.gov for the rule.", "See www.records.gov today."]) {
+    assert.ok(codesFor("Permits", bad, site).includes("link-form"), bad);
+  }
 });
 
 test("repair prompts tolerate malformed issue details", () => {
@@ -329,9 +353,9 @@ test("repair prompts tolerate malformed issue details", () => {
   const prompt = buildRepairPrompt({
     basePrompt: "BASE",
     previous: { title: "t", metaDescription: "m", imageQuery: "q", body: "b" },
-    issues: [{ code: "promotional-share", detail: { promotional: { toString: null }, paragraphs: 4 } }, { code: "unknown-code", message: { toString: null } }],
+    issues: [{ code: "link-form", detail: { toString: null } }, { code: "unknown-code", message: { toString: null } }],
   });
-  assert.match(prompt, /PROMOTION: too many of 4 paragraphs/);
+  assert.match(prompt, /LINK FORM: a link is not allowed/);
 });
 
 // ---- Independent review R02 of PR #70: reproduced cases, each pinned as a regression. ----
@@ -368,21 +392,51 @@ const R02_SITE = {
   },
 };
 
-test("R02 links: reference definitions, parenthesized destinations and entity-encoded queries are checked", () => {
-  const issues = (body) => checkEditorialStandard({ article: { title: "Code", body }, site: R02_SITE }).map((i) => `${i.code}:${i.detail}`);
-  assert.ok(issues("[Guide][source]\n\n[source]: /guide?utm_source=blog").includes("tracking-link:/guide?utm_source=blog"));
-  assert.ok(issues("[Guide][source]\n\n[source]: //rival.example/guide").includes("competitor-link:rival.example"));
-  assert.ok(issues("[Guide](/guide_(archive)?utm_source=blog)").includes("tracking-link:/guide_(archive)?utm_source=blog"));
-  assert.ok(issues('<a href="/guide?section=1&amp;utm_source=blog">Guide</a>').includes("tracking-link:/guide?section=1&utm_source=blog"));
-  assert.ok(issues("<a href=//rival.example/guide>Guide</a>").includes("competitor-link:rival.example"));
-  assert.ok(issues('[Rule](<https://notgov.com/x> "t")').includes("citation-host:notgov.com"));
+test("R02/R03 links: every non-accepted link form is refused as link-form (locked table)", () => {
+  // Acceptance list item 1 of the R03 reassessment. Each row: body, expected error codes (sorted,
+  // advisories excluded). Adding a row is how a newly found rendered-link form is closed.
+  const TABLE = [
+    ["[Guide][source]\n\n[source]: /guide?utm_source=blog", ["link-form", "link-form"]],
+    ["[Guide][source]\n\n[source]:\n  //rival.example/guide", ["link-form", "link-form"]],
+    ["[Guide](/guide_(archive)?utm_source=blog)", ["link-form"]],
+    ["[Guide](/archive_(v2_(final))?utm_source=blog)", ["link-form"]],
+    ['<a href="/guide?section=1&amp;utm_source=blog">Guide</a>', ["link-form"]],
+    ["<a href=//rival.example/guide>Guide</a>", ["link-form"]],
+    ['<span data-href="#top">Guide</span>', ["link-form"]],
+    ['[Rule](<https://notgov.com/x> "t")', ["link-form", "link-form", "link-form"]],
+    ['[Rule](https://records.gov/x "title")', ["link-form", "link-form"]],
+    ["[theirs](//rival.example/guide)", ["link-form"]],
+    ["<https://rival.example/x>", ["link-form", "link-form"]],
+    ["<help@rival.example>", ["link-form", "link-form"]],
+    ["Write to help@rival.example for a copy.", ["link-form"]],
+    ["Visit https&#58;//rival.example today.", ["link-form"]],
+    ["[mail](mailto:help@records.gov)", ["link-form"]],
+    ["[js](javascript:alert)", ["link-form"]],
+    ["[Guide](HTTPS://RIVAL.EXAMPLE/x)", ["competitor-link"]],
+    ["[Guide](/guide?section=1&amp;utm_source=blog)", ["tracking-link"]],
+    ["[Rule](https://records.gov/x)", []],
+    ["![Chart](/images/chart.png)", []],
+    ["[Ours](/permits)", []],
+  ];
+  for (const [body, expected] of TABLE) {
+    const errors = checkEditorialStandard({ article: { title: "Code", body }, site: R02_SITE })
+      .filter((f) => f.severity === "error").map((f) => f.code).sort();
+    assert.deepEqual(errors, expected, body);
+    const refused = expected.includes("link-form");
+    // Through the shared validator on an otherwise valid article: ok follows the link rules alone.
+    const full = { ...APPROVED_SHAPE, body: `${APPROVED_SHAPE.body}\n\n${body}\n\nThose are the sources for this guide.` };
+    const v = validateArticle({ article: full, site: R02_SITE, history: NO_HISTORY });
+    assert.equal(v.ok, expected.length === 0, `${body} -> ${v.issues.map((i) => i.code)}`);
+    assert.equal(v.issues.some((i) => i.code === "link-form"), refused, `${body} -> ${v.issues.map((i) => i.code)}`);
+  }
 });
 
-test("R02 links: the site's own host keeps precedence over its own competitor entry in every link form", () => {
+test("R02 links: the site's own host keeps precedence over its own competitor entry", () => {
+  // The checker keeps precedence; registration now refuses such an entry outright (see below).
   for (const body of [
-    "[Ours][o]\n\n[o]: https://www.averyquill.example/permits",
-    '<a href="https://support.averyquill.example/x">Help</a>',
-    "[Ours](/permits_(2026))",
+    "[Ours](https://www.averyquill.example/permits)",
+    "[Help](https://support.averyquill.example/x)",
+    "[Ours](/permits)",
   ]) {
     assert.deepEqual(checkEditorialStandard({ article: { title: "Code", body }, site: R02_SITE }), [], body);
   }
@@ -402,6 +456,10 @@ test("R02 title coverage: a title word only inside a link destination is not cov
   assert.deepEqual(issue.detail, ["tax", "law"]);
   const ref = checkEditorialStandard({ article: { title: "Tax Law", body: "Gardening [guide][g].\n\n[g]: https://records.gov/tax/law" }, site: PROBE_BASE });
   assert.ok(ref.some((i) => i.code === "title-promise"), "nor inside a reference definition");
+  const next = checkEditorialStandard({ article: { title: "Tax Law", body: "Gardening [guide][g].\n\n[g]:\n   /tax/law" }, site: PROBE_BASE });
+  assert.ok(next.some((i) => i.code === "title-promise"), "nor inside a next-line reference destination (R03)");
+  const spaced = checkEditorialStandard({ article: { title: "Tax Law", body: "Gardening [here]( /tax/law)." }, site: PROBE_BASE });
+  assert.ok(spaced.some((i) => i.code === "title-promise"), "nor inside a destination with a leading space (R03)");
 });
 
 test("R02 title coverage: plural and singular forms cover each other", () => {
@@ -412,7 +470,7 @@ test("R02 title coverage: plural and singular forms cover each other", () => {
   assert.notEqual(stem("costume"), stem("cost"));
 });
 
-test("R02 prompt: the reader-value lines describe the site's declared policy, not the defaults", () => {
+test("R02 prompt: the link and reader-value lines describe the site's declared policy, not the defaults", () => {
   const relaxed = {
     ...PROBE_BASE,
     contentContext: {
@@ -420,18 +478,273 @@ test("R02 prompt: the reader-value lines describe the site's declared policy, no
       editorialStandard: { brandTerms: ["Avery Quill"], allowPromotionalOpening: true, maxPromotionalShare: 1, minTitleCoverage: 0, citationHosts: [], competitorHosts: ["rival.example"] },
     },
   };
-  const lines = readerValueLines(relaxed).join("\n");
-  assert.doesNotMatch(lines, /cite (?:authoritative )?primary sources/, "no external links are allowed, so none may be requested");
-  assert.match(lines, /allows no external links/);
-  assert.doesNotMatch(lines, /open with the answer/, "a promotional opening is allowed on this site");
-  assert.doesNotMatch(lines, /at most briefly|do not promote/, "promotion share is not limited on this site");
-  assert.doesNotMatch(lines, /every important word of the title/, "title coverage is not checked on this site");
-  assert.match(lines, /never point to: rival\.example/);
+  const links = linkPolicyLines(relaxed).join("\n");
+  const reader = readerValueLines(relaxed).join("\n");
+  assert.doesNotMatch(links, /cite (?:authoritative )?primary sources/, "no external links are allowed, so none may be requested");
+  assert.match(links, /no other external links/);
+  assert.match(links, /never link to: rival\.example/);
+  assert.doesNotMatch(reader, /open with the answer/, "a promotional opening is allowed on this site");
+  assert.doesNotMatch(reader, /at most briefly|do not promote/, "promotion share is not limited on this site");
+  assert.doesNotMatch(reader, /title promises/, "title coverage is not reviewed on this site");
 
-  const defaults = readerValueLines({ ...PROBE_BASE, contentContext: { ...PROBE_BASE.contentContext } }).join("\n");
-  assert.match(defaults, /cite authoritative primary sources/);
-  assert.match(defaults, /open with the answer/);
-  assert.match(defaults, /no more than 25% of paragraphs/);
-  assert.match(defaults, /every important word of the title/);
+  const defaults = { ...PROBE_BASE, contentContext: { ...PROBE_BASE.contentContext } };
+  assert.match(linkPolicyLines(defaults).join("\n"), /cite authoritative primary sources/);
+  assert.match(readerValueLines(defaults).join("\n"), /open with the answer/);
+  assert.match(readerValueLines(defaults).join("\n"), /at most 25% of paragraphs/);
+  assert.match(readerValueLines(defaults).join("\n"), /title promises/);
   assert.match(readerValueLines({ ...PROBE_BASE, contentContext: { ...PROBE_BASE.contentContext, editorialStandard: { maxPromotionalShare: 0 } } }).join("\n"), /do not promote/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// R03 reassessment of PR #70: acceptance items 2-4. Reader-value checks are advisory: they are
+// reported with the draft and never decide `ok`. The rows marked LIMIT are known limits of a
+// word-list judgement, pinned so a change in behaviour is visible; they are not targets to chase.
+// ---------------------------------------------------------------------------------------------
+
+const ADVISORY_SITE = {
+  ...PROBE_BASE,
+  contentContext: { ...PROBE_BASE.contentContext, editorialStandard: { brandTerms: ["Avery Quill"] } },
+};
+const SILENT_SITE = {
+  ...PROBE_BASE,
+  contentContext: {
+    ...PROBE_BASE.contentContext,
+    editorialStandard: { brandTerms: ["Avery Quill"], allowPromotionalOpening: true, maxPromotionalShare: 1, minTitleCoverage: 0 },
+  },
+};
+
+test("R03 advisories: locked promotion and title table; advisories never change ok or issues", () => {
+  const TABLE = [
+    // [title, body, expected advisory codes]
+    ["Code", "Avery Quill offers the best permit help. Sign up today.", ["promotional-opening", "promotional-share"]],
+    ["Code", "The code changed in 2026.\n\nBuy\nnow from the county.", ["promotional-share"]], // soft line break
+    ["Code", "The code changed in 2026. It covers tanks.\n\nNot only sign up today, also read the rule.", ["promotional-share"]],
+    ["Water Heater Permit Rules", "Gardening tips for spring planting and soil care.", ["title-promise"]],
+    ["Water Heater Permit Rules", "Water heater permit rules changed. The water heater permit now covers new rules.", []],
+    ["County Battery Permit", "The count went up. A batter may apply for a permit.", ["title-promise"]], // count/batter cover nothing
+    ["Heater Permit 2026", "Heater rules apply in 20. 26 counties.", ["title-promise"]], // "20. 26" is not 2026
+    // LIMIT: an offer phrased outside the word lists is not seen.
+    ["Code", "The code changed in 2026.\n\nAvery Quill can file it for you. Get started now.", []],
+    // LIMIT: a neutral archive mention with "our" reads as the site speaking.
+    ["Code", "The code changed in 2026.\n\nIn our archive, Avery Quill lists every permit.", ["promotional-share"]],
+    // LIMIT: a public-service call to action reads as selling.
+    ["Code", "The code changed in 2026.\n\nSign up for county emergency alerts.", ["promotional-share"]],
+    // LIMIT: one-ending stems do not relate irregular forms ("ran"/"running", "swam"/"swimming").
+    ["Running and Swimming Permits", "Pools need permits. Anyone who ran or swam there must register; permits are issued by the county.", ["title-promise"]],
+    // LIMIT: code spans are scanned as text.
+    ["Code", "The code changed in 2026, so check the rule.\n\n`Avery Quill can file it; sign up today`", ["promotional-share"]],
+  ];
+  for (const [title, body, expected] of TABLE) {
+    const findings = checkEditorialStandard({ article: { title, body }, site: ADVISORY_SITE });
+    assert.deepEqual(findings.map((f) => f.code).sort(), [...expected].sort(), `${title} | ${body}`);
+    assert.ok(findings.every((f) => f.severity === "advisory"), `${title} | ${body}`);
+    const article = { ...APPROVED_SHAPE, title, body };
+    const reported = validateArticle({ article, site: ADVISORY_SITE, history: NO_HISTORY });
+    const silent = validateArticle({ article, site: SILENT_SITE, history: NO_HISTORY });
+    assert.equal(reported.ok, silent.ok, `${title} | ${body}`);
+    assert.deepEqual(reported.issues, silent.issues, `${title} | ${body}`);
+    assert.deepEqual(reported.warnings.map((w) => w.code).sort(), [...expected].sort(), `${title} | ${body}`);
+  }
+});
+
+test("R03 prompt and policy agree for every combination of the five settings (180 cases)", () => {
+  const constraints = { titleMin: 20, titleMax: 70, metaMin: 70, metaMax: 160, bodyMinWords: 400, bodyMaxWords: 2500, minH2Count: 3 };
+  const errorsFor = (site, body) => checkEditorialStandard({ article: { title: "Water heater permits", body }, site })
+    .filter((f) => f.severity === "error").map((f) => f.code);
+  let cases = 0;
+  for (const share of [0, 0.25, 0.5, 0.999, 1]) {
+    for (const opening of [false, true]) {
+      for (const coverage of [0, 0.6, 1]) {
+        for (const citations of [null, [], [".gov"]]) {
+          for (const competitors of [[], ["rival.example"]]) {
+            cases += 1;
+            const editorialStandard = { maxPromotionalShare: share, allowPromotionalOpening: opening, minTitleCoverage: coverage, competitorHosts: competitors };
+            if (citations !== null) editorialStandard.citationHosts = citations;
+            assert.equal(editorialStandardError(editorialStandard, SITE.domain), null, JSON.stringify(editorialStandard));
+            const site = { ...SITE, contentContext: { ...SITE.contentContext, editorialStandard } };
+            const label = JSON.stringify(editorialStandard);
+            const prompt = buildPrompt({ site, keyword: "water heater rules", occurrence: "2026-12-10", history: NO_HISTORY, constraints });
+            const at = prompt.indexOf("LINKS. Checked");
+            const rv = prompt.indexOf("READER VALUE. Reviewed, not a rejection rule");
+            assert.ok(at >= 0 && rv > at, label);
+            const links = prompt.slice(at, rv);
+            const reader = prompt.slice(rv);
+
+            // Own host: accepted, and the prompt says so.
+            assert.deepEqual(errorsFor(site, "[Ours](https://www.exampleplumbing.com/x) and [help](/help)."), [], label);
+            assert.match(links, /links to exampleplumbing\.com and its subdomains are always allowed/, label);
+
+            // Citation policy.
+            const listed = errorsFor(site, "[Rule](https://records.gov/x).");
+            const unlisted = errorsFor(site, "[Blog](https://example.org/x).");
+            if (citations === null) {
+              assert.deepEqual(listed, [], label);
+              assert.deepEqual(unlisted, [], label);
+              assert.match(links, /cite authoritative primary sources/, label);
+            } else if (citations.length === 0) {
+              assert.deepEqual(listed, ["citation-host"], label);
+              assert.deepEqual(unlisted, ["citation-host"], label);
+              assert.match(links, /no other external links/, label);
+              assert.doesNotMatch(links, /cite (?:authoritative )?primary sources/, label);
+            } else {
+              assert.deepEqual(listed, [], label);
+              assert.deepEqual(unlisted, ["citation-host"], label);
+              assert.match(links, /external links may point only to: \.gov/, label);
+            }
+
+            // Competitor policy: refused, listed, and never also a citation finding.
+            const rival = errorsFor(site, "[Rival](https://rival.example/x).");
+            if (competitors.length > 0) {
+              assert.deepEqual(rival, ["competitor-link"], label);
+              assert.match(links, /never link to: rival\.example/, label);
+            } else {
+              assert.ok(!rival.includes("competitor-link"), label);
+              assert.doesNotMatch(links, /never link to/, label);
+            }
+            assert.doesNotMatch(links, /never link to:[^\n]*\.gov/, label);
+
+            // Reader value: advisory text only in its own block, matching the declared values.
+            if (share === 0) assert.match(reader, /do not promote/, label);
+            else if (share >= 1) assert.doesNotMatch(reader, /at most briefly|do not promote/, label);
+            else assert.match(reader, new RegExp(`at most ${Math.floor(share * 100)}% of paragraphs`), label);
+            if (opening) assert.doesNotMatch(reader, /open with the answer/, label);
+            else assert.match(reader, /open with the answer/, label);
+            if (coverage > 0) assert.match(reader, /title promises/, label);
+            else assert.doesNotMatch(reader, /title promises/, label);
+            assert.doesNotMatch(links, /promot|title promises|open with the answer/i, label);
+            assert.doesNotMatch(reader, /tracking|never link to/i, label);
+          }
+        }
+      }
+    }
+  }
+  assert.equal(cases, 180);
+});
+
+test("R03 registration refuses competitor entries that overlap the site's own host and citations inside a competitor", () => {
+  const withStandard = (editorialStandard) => ({ ...REGISTRABLE, contentContext: { ...REGISTRABLE.contentContext, editorialStandard } });
+  const own = normalizeTestHost(REGISTRABLE.domain);
+  for (const bad of [
+    { competitorHosts: [own] },
+    { competitorHosts: [`www.${own}`] },
+    { competitorHosts: [`shop.${own}`] },
+    { competitorHosts: [`.${own.split(".").slice(-1)[0]}`] },
+    { competitorHosts: ["rival.example"], citationHosts: ["docs.rival.example"] },
+  ]) {
+    assert.throws(() => validateRegistration(withStandard(bad)), RegistrationError, JSON.stringify(bad));
+  }
+  // A competitor inside an allowed citation suffix narrows it; that is allowed.
+  assert.doesNotThrow(() => validateRegistration(withStandard({ competitorHosts: ["records.gov"], citationHosts: [".gov"] })));
+});
+
+function normalizeTestHost(domain) {
+  return String(domain).toLowerCase().replace(/^www\./, "");
+}
+
+test("R03 scan limit: an over-cap body is refused without being scanned; a body at the cap is scanned", () => {
+  const site = { ...PROBE_BASE };
+  const over = checkEditorialStandard({ article: { title: "Water Heater Permit", body: "a".repeat(MAX_EDITORIAL_SCAN_CHARS + 1) }, site });
+  assert.deepEqual(over.map((f) => [f.code, f.severity]), [["editorial-scan-limit", "error"]]);
+  const at = checkEditorialStandard({ article: { title: "Water Heater Permit", body: "a ".repeat(MAX_EDITORIAL_SCAN_CHARS / 2) }, site });
+  assert.ok(!at.some((f) => f.code === "editorial-scan-limit"));
+});
+
+test("R03 timing: pathological link punctuation is checked in linear time", () => {
+  const site = { ...PROBE_BASE };
+  const best = (body) => {
+    let ms = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t = performance.now();
+      checkEditorialStandard({ article: { title: "Water Heater Permit", body }, site });
+      ms = Math.min(ms, performance.now() - t);
+    }
+    return ms;
+  };
+  assert.ok(best("<".repeat(8192)) < 10, "8,192 '<' under 10 ms");
+  for (const unit of ["<", "[", "](", "<a", "[x](", "href=", "`", "``x`", "```\n", "`a`\n\n"]) {
+    const small = best(unit.repeat(Math.ceil(8192 / unit.length)));
+    const large = best(unit.repeat(Math.ceil(32768 / unit.length)));
+    // Four times the input: linear stays near 4x; quadratic would be near 16x.
+    assert.ok(large < Math.max(small * 10, 5), `${unit}: ${small.toFixed(2)} ms -> ${large.toFixed(2)} ms`);
+  }
+});
+
+test("R03 parseLinks: accepted links keep their destination; every refusal names its form", () => {
+  const { links, refused } = parseLinks("See [the rule](https://records.gov/x), [ours](/p) and www.rival.example.");
+  assert.deepEqual(links.map((l) => [l.text, l.destination]), [["the rule", "https://records.gov/x"], ["ours", "/p"]]);
+  assert.deepEqual(refused.map((r) => r.form), ["bare URL"]);
+});
+
+test("R03 validateArticle always returns a warnings array, including on a missing-field refusal", () => {
+  const result = validateArticle({ article: { title: "x" }, site: SITE, history: NO_HISTORY });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("R03 linkPolicyLines never forbids the site's own host, even for a config that skipped registration", () => {
+  const site = { ...SITE, contentContext: { ...SITE.contentContext, editorialStandard: { competitorHosts: ["rival.example", "www.exampleplumbing.com", "shop.exampleplumbing.com"] } } };
+  const lines = linkPolicyLines(site).join("\n");
+  assert.match(lines, /never link to: rival\.example$/m);
+  assert.doesNotMatch(lines, /never link to:[^\n]*exampleplumbing/);
+});
+
+// R04 of PR #70: the estate audit refused published technical articles for an HTML example in a
+// fenced html block and a "curl https://..." code span. Code is shown as text, so the HTML,
+// autolink, bare-URL and e-mail checks skip it. Link syntax is still checked inside code, because
+// every estate renderer turns [text](url) into a link inside a code span too. Each row: body, the
+// refused forms, the accepted destinations.
+const R04_CODE_TABLE = [
+  ["fenced HTML example", "Use this:\n\n```html\n<a href=\"/guide\">Read more</a>\n```\n\nThen test it.", [], []],
+  ["tilde fence, URL", "~~~\ncurl -sSI https://rival.example/\n~~~", [], []],
+  ["code span URL", "Run `curl -sSI https://rival.example/` first.", [], []],
+  ["code span e-mail", "Type `name@example.com` in the field.", [], []],
+  ["code span www", "Compare `www.example.com` with `example.com`.", [], []],
+  ["double-backtick span", "The ``a ` https://rival.example`` call.", [], []],
+  ["link syntax inside code is still a link", "Write `[guide](https://rival.example/x)` like this.", [], ["https://rival.example/x"]],
+  ["refused link syntax inside code", "Not `[guide][ref]` either.", ["inline or reference link"], []],
+  ["prose URL", "Visit https://rival.example/ today.", ["bare URL"], []],
+  ["prose e-mail", "Type name@example.com in the field.", ["e-mail address"], []],
+  ["prose www", "Compare www.example.com with example.com.", ["bare URL"], []],
+  ["unclosed backtick", "A ` then https://rival.example/", ["bare URL"], []],
+  ["span across a blank line is not a span", "A `b\n\nhttps://rival.example c` d", ["bare URL"], []],
+  ["escaped backtick: paragraph checked as prose", "\\`x `https://rival.example`", ["bare URL"], []],
+  // CommonMark: the escaped backtick is literal, the last one has no partner, the URL is prose.
+  // Pairing the two backticks naively would hide it.
+  ["escaped backtick is not an opener", "\\`https://rival.example`", ["bare URL"], []],
+  // An empty-text link removed from the residue leaves a blank-looking line; spans are still paired
+  // on the original text, where that line is not blank.
+  ["span pairing ignores a removed empty link", "a `b\n[](/p)\nhttps://rival.example c` d", [], ["/p"]],
+  ["span pairing read from the original text", "`[`](/p) https://rival.example `", ["bare URL"], ["/p"]],
+  ["unclosed fence runs to the end", "```\n<a href=x>", [], []],
+  ["shorter closing fence does not close", "````\n```\nhttps://rival.example\n````\nok", [], []],
+  ["four-space fence is not a fence", "    ```\nhttps://rival.example", ["bare URL"], []],
+  ["fence of the other character does not close", "```\nx\n~~~\n<a href=x>\n```\nhttps://rival.example", ["bare URL"], []],
+  ["backtick in a backtick fence info string: inline code", "```js`\nhttps://rival.example", ["bare URL"], []],
+];
+
+test("R04 code: HTML, autolink, URL and e-mail examples in code are text; link syntax in code is still checked", () => {
+  for (const [name, body, forms, dests] of R04_CODE_TABLE) {
+    const { links, refused } = parseLinks(body);
+    assert.deepEqual(refused.map((r) => r.form), forms, name);
+    assert.deepEqual(links.map((l) => l.destination), dests, name);
+  }
+});
+
+test("R04 code: a competitor link written inside a code span is still refused", () => {
+  const site = { ...PROBE_BASE };
+  const body = "Write `[guide](https://rival.example/x)` like this.";
+  const comp = { ...site, contentContext: { ...site.contentContext, editorialStandard: { ...site.contentContext.editorialStandard, competitorHosts: ["rival.example"] } } };
+  const codes = checkEditorialStandard({ article: { title: "Water Heater Permit", body }, site: comp }).map((f) => f.code);
+  assert.ok(codes.includes("competitor-link"), codes.join(","));
+});
+
+test("R04 codeRanges: ranges are ordered, disjoint and inside the text", () => {
+  const body = "a `x` b\n\n```\ny\n```\n`z` ``w``";
+  const ranges = codeRanges(body);
+  let last = 0;
+  for (const [s, e] of ranges) {
+    assert.ok(s >= last && e > s && e <= body.length, JSON.stringify(ranges));
+    last = e;
+  }
+  assert.deepEqual(ranges.map(([s, e]) => body.slice(s, e)), ["`x`", "```", "y", "```", "`z`", "``w``"]);
 });
