@@ -431,6 +431,26 @@ test("R02/R03 links: every non-accepted link form is refused as link-form (locke
     ["[Rival](https://exampleplumbing.com&commat;rival.example/x)", ["competitor-link"]],
     // An italic GFM www autolink: "_" does not hide "www.".
     ["Compare _www.rival.example/promo?utm_source=blog_ carefully.", ["link-form"]],
+    // R05: "<=" followed by a non-space opens an e-mail autolink ("=" and "`" are local-part characters),
+    // so it ends the code exemption; each case renders anchors in CommonMark or GFM.
+    ["<=`a@b.c> <a href=\"https://rival.example/?utm_source=blog\">Rival</a> `", ["link-form","link-form","link-form","link-form"]],
+    ["<=`a@b.c> <https://rival.example/?utm_source=blog> `", ["link-form","link-form","link-form"]],
+    ["<=`a@b.c> https://rival.example/?utm_source=blog `", ["link-form","link-form","link-form"]],
+    ["<=`a@rival.example> `", ["link-form","link-form"]],
+    // R05: a label never ends in "\\" (CommonMark reads "\\]" as text, so the interior is live prose).
+    ["![`x`<javascript:alert(1)>\\](/ok)", ["link-form","link-form"]],
+    ["![`x`<tel:+15551234567>\\](/ok)", ["link-form","link-form"]],
+    ["![`x`<mailto:help@sub_1.rival.example>\\](/ok)", ["link-form","link-form","link-form"]],
+    ["![`x`<a onclick=1>R</a>\\](/ok)", ["link-form","link-form"]],
+    // R05: GFM extended autolinks allow "_" and "-" in labels and a one-character or digit last label.
+    ["Compare www._sub.rival.example/promo?utm_source=blog carefully.", ["link-form"]],
+    ["Compare www.-sub.rival.example/promo carefully.", ["link-form"]],
+    ["www._sub.rival.example/` <a href=\"https://rival.example/\">R</a> `", ["link-form"]],
+    ["Contact help@sub_1.rival.example for pricing.", ["link-form"]],
+    ["Contact help@rival.x1 for pricing.", ["link-form"]],
+    ["Contact help@rival.x for pricing.", ["link-form"]],
+    // R05: a CR inside a label is a line ending, so the link spans two lines and is not accepted.
+    ["[Line1\rLine2](/guide)", ["link-form"]],
     ["[Rule](https://records.gov/a&amp;b)", []],
     ["[Rule](https://records.gov/x)", []],
     ["![Chart](/images/chart.png)", []],
@@ -764,6 +784,15 @@ const R04_CODE_TABLE = [
   ["indented fence closed by a column-0 fence", "  ```\n```\n<a href=\"https://rival.example/\">Rival</a>\n```", ["HTML link", "bare URL"], []],
   ["list item fence closed after the list ends", "- Example:\n  ```\n  code\n\n<a href=\"https://rival.example/\">Rival</a>\n  ```", ["HTML link", "bare URL"], []],
   ["closed fence with a backtick in its info string is not a fence", "```js`\nhttps://rival.example\n```", ["bare URL"], []],
+  // R05: an image label keeps its column, so code after an image is still code.
+  // Label text is checked like prose ("![see https://x](/p)" is refused); after a code span in an
+  // image label it still is, because the label keeps its column.
+  ["image label text after a code span", "![`x`www.rival.example](/ok)", ["bare URL"], ["/ok"]],
+  ["image before a code span", "![Chart](/images/chart.png) and `curl https://rival.example/`", [], ["/images/chart.png"]],
+  // R05: code ranges come from the text, not the residue. "~~~" in an accepted destination is a
+  // fence-like line in the text, so the exemption ends there and the URL is checked as prose.
+  ["fence-like destination ends the exemption", "See [a](/~~~) then `curl https://rival.example/`.", ["bare URL"], ["/~~~"]],
+  ["comparison then an e-mail autolink", "If a <= b, mail <=`a@b.c> `", ["angle-bracket autolink", "e-mail address"], []],
   ["each paragraph pairs its own spans", "Run `curl https://rival.example/` first.\n\nThen type `x`.", [], []],
   // Known limit, failing closed: two lines with backticks in one paragraph are checked as prose.
   ["two lines with backticks: checked as prose", "Run `curl https://rival.example/` first.\nThen type `x`.", ["bare URL"], []],

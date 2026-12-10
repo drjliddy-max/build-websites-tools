@@ -174,9 +174,11 @@ export function paragraphsOf(body) {
  * and a destination with no whitespace, parentheses, angle brackets, quotes, backticks or
  * backslashes. Everything Markdown or HTML can render as a link in any other way is refused as
  * link-form, so the host and tracking rules below only ever see a destination this grammar parsed
- * exactly. Matching is linear: every class excludes its own delimiters.
+ * exactly. Matching is linear: every class excludes its own delimiters. A label holds no line
+ * ending (LF or CR: CommonMark ends a line at either) and no backslash, so an escaped "\]" cannot
+ * make the label end where CommonMark does not (R05 of PR #70).
  */
-const ACCEPTED_LINK = /!?\[([^[\]\n]*)\]\(([^\s()<>"'`\\]+)\)/g;
+const ACCEPTED_LINK = /!?\[([^[\]\\\r\n]*)\]\(([^\s()<>"'`\\]+)\)/g;
 /** An accepted destination: an absolute http(s) URL with a host, or a root-relative path. */
 const ACCEPTED_DESTINATION = /^(?:https?:\/\/[^/?#]+(?:[/?#].*)?|\/(?!\/).*)$/i;
 /** A decoded destination: the raw destination's character class, no controls, no undecoded reference. */
@@ -196,8 +198,10 @@ const RESIDUAL_LINK_FORMS = [
   ["HTML link", /<a[\s>/]|href\s*=/i],
   ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>/i],
   // "_www.host" is an italic GFM autolink, so "_" does not hide "www." (R04 of PR #70, second review).
-  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9.-])www\.[a-z0-9]/i],
-  ["e-mail address", /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/i],
+  // GFM extended autolinks accept "_" and "-" in domain labels, and an e-mail autolink's last label
+  // may be one character or end in a digit, so neither is required to look like a real host (R05).
+  ["bare URL", /[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9.-])www\.[a-z0-9_-]/i],
+  ["e-mail address", /[a-z0-9._%+-]+@[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.[a-z0-9_-]*[a-z0-9]/i],
 ];
 
 /**
@@ -264,8 +268,12 @@ export function codeRanges(text) {
   return ranges;
 }
 
-/** Can open raw HTML, an HTML comment or an autolink: "<" not followed by space, "=" or line end. */
-const MARKUP_START = /<(?![\s=]|$)/gm;
+/**
+ * Can open raw HTML, an HTML comment or an autolink: "<" not followed by whitespace or line end.
+ * "<=" is a comparison only before whitespace or line end; "<=`a@b.c>" is an e-mail autolink
+ * ("=" and "`" are legal in its local part), so it ends the exemption (R05 of PR #70).
+ */
+const MARKUP_START = /<(?![\s]|=(?:\s|$)|$)/gm;
 
 function paragraphSpans(src, para, cut, out) {
   if (para.length === 0) return false;
@@ -358,7 +366,9 @@ export function parseLinks(body) {
     } else {
       refused.push({ form: "unsupported destination", sample: raw });
     }
-    return ` ${label}`.padEnd(raw.length, " ");
+    // The label keeps its column: "[" is one character and "![" two (R05 of PR #70: a one-column
+    // shift made code ranges from the text blank the character after a span in the residue).
+    return `${raw.startsWith("!") ? "  " : " "}${label}`.padEnd(raw.length, " ");
   });
   // Code is shown as text: an HTML, autolink, bare-URL or e-mail example inside code is not a link
   // (R04 of PR #70: published technical articles show HTML and URL examples in code).
