@@ -212,9 +212,28 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
  * closed. It is NOT a fallback: a repair that still fails validation publishes
  * nothing.
  */
+/**
+ * Issue details come from validators, but a repair prompt must never crash on a malformed one
+ * (an object without toString, a cyclic value): render what is printable, else a fallback phrase.
+ */
+function detailText(detail, fallback) {
+  const one = (v) => {
+    if (typeof v === "string") return v.trim() || null;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    return null;
+  };
+  const parts = (Array.isArray(detail) ? detail : [detail]).map(one).filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : fallback;
+}
+
+function countText(detail, key, fallback) {
+  const v = detail && typeof detail === "object" ? detail[key] : undefined;
+  return Number.isInteger(v) && v >= 0 ? String(v) : fallback;
+}
+
 export const CORRECTION_INSTRUCTIONS = {
   "body-too-short": (issue) => {
-    const actual = Number(issue.detail) || 0;
+    const actual = Number(detailText(issue.detail, "0")) || 0;
     const deficit = Math.max(0, BODY_MIN_WORDS - actual);
     return (
       `LENGTH: actualWords=${actual}, requiredWords=${BODY_MIN_WORDS}, deficitWords=${deficit}. ` +
@@ -226,36 +245,36 @@ export const CORRECTION_INSTRUCTIONS = {
   },
   "body-too-long": () => "LENGTH: the article is too long. Tighten, do not delete a whole section.",
   structure: (issue) =>
-    `STRUCTURE: only ${issue.detail ?? "too few"} sections were usable. Return at least ` +
+    `STRUCTURE: only ${detailText(issue.detail, "too few")} sections were usable. Return at least ` +
     `${MIN_H2_COUNT} entries in "sections", each with a distinct heading and real prose.`,
   "truncated-body": () => "TERMINATION: the last section stopped mid-sentence. Finish it.",
   "topic-drift": (issue) =>
-    `TOPIC: the article did not cover its assigned keyword "${issue.detail}". Rewrite so the ` +
+    `TOPIC: the article did not cover its assigned keyword "${detailText(issue.detail, "")}". Rewrite so the ` +
     `keyword is the actual subject, used naturally in the title and opening paragraph.`,
   "prohibited-term": (issue) =>
-    `FORBIDDEN WORDING: "${issue.detail}" is not permitted on this site. Express the idea ` +
+    `FORBIDDEN WORDING: "${detailText(issue.detail, "")}" is not permitted on this site. Express the idea ` +
     `differently. Do NOT simply delete the word and leave a sentence that no longer makes sense.`,
   "title-length": (issue) =>
-    `TITLE: ${issue.detail} characters. Rewrite it to fit the stated range, no trailing period.`,
+    `TITLE: ${detailText(issue.detail, "the wrong number of")} characters. Rewrite it to fit the stated range, no trailing period.`,
   "meta-length": (issue) =>
-    `META DESCRIPTION: ${issue.detail} characters. Rewrite it to fit the stated range.`,
+    `META DESCRIPTION: ${detailText(issue.detail, "the wrong number of")} characters. Rewrite it to fit the stated range.`,
   "duplicate-title": () => "DUPLICATE: that title is already published. Choose a different angle.",
   "duplicate-slug": () => "DUPLICATE: that slug is already published. Choose a different angle.",
   "placeholder-residue": () => "PLACEHOLDER: remove template or model residue and write the real text.",
   "title-promise": (issue) =>
-    `TITLE PROMISE: the body never covers ${[].concat(issue.detail ?? []).join(", ")}, which the title names. ` +
+    `TITLE PROMISE: the body never covers ${detailText(issue.detail, "some terms")}, which the title names. ` +
     "Either explain those things substantively in the body or retitle to what the body actually covers.",
   "promotional-opening": () =>
     "OPENING: the first paragraph promotes the site. Rewrite it to give the reader the answer or the " +
     "key information the title promises. Move any mention of the site to a brief closing note.",
   "promotional-share": (issue) =>
-    `PROMOTION: ${issue.detail?.promotional ?? "too many"} of ${issue.detail?.paragraphs ?? "the"} paragraphs ` +
+    `PROMOTION: ${countText(issue.detail, "promotional", "too many")} of ${countText(issue.detail, "paragraphs", "the")} paragraphs ` +
     "promote the site. Replace promotional sentences with useful information for someone who will " +
     "never buy; keep at most one brief mention near the end.",
-  "tracking-link": (issue) => `LINKS: remove tracking parameters from ${issue.detail}.`,
-  "competitor-link": (issue) => `LINKS: remove the link to ${issue.detail}; it is a competitor.`,
+  "tracking-link": (issue) => `LINKS: remove tracking parameters from ${detailText(issue.detail, "the flagged link")}.`,
+  "competitor-link": (issue) => `LINKS: remove the link to ${detailText(issue.detail, "the flagged host")}; it is a competitor.`,
   "citation-host": (issue) =>
-    `SOURCES: the link to ${issue.detail} is not an allowed source for this site. Cite an allowed ` +
+    `SOURCES: the link to ${detailText(issue.detail, "the flagged host")} is not an allowed source for this site. Cite an allowed ` +
     "authoritative source instead, or remove the link.",
 };
 
@@ -272,7 +291,7 @@ export const CORRECTION_INSTRUCTIONS = {
 export function buildRepairPrompt({ basePrompt, previous, issues }) {
   const corrections = issues.map((issue) => {
     const build = CORRECTION_INSTRUCTIONS[issue.code];
-    return `- ${build ? build(issue) : issue.message}`;
+    return `- ${build ? build(issue) : detailText(issue.message, "Fix the reported problem.")}`;
   });
   return [
     basePrompt,
