@@ -19,6 +19,7 @@ import { validateRegistration, RegistrationError } from "../registry.js";
 import { buildPrompt, buildRepairPrompt, CORRECTION_INSTRUCTIONS, linkPolicyLines, readerValueLines } from "../generator.js";
 import {
   brandPattern,
+  bodyStems,
   brandTermsFor,
   checkEditorialStandard,
   DEFAULT_MAX_PROMOTIONAL_SHARE,
@@ -30,6 +31,7 @@ import {
   parseLinks,
   resolveStandard,
   stem,
+  termCovered,
   codeRanges,
   visibleText,
 } from "../editorialStandard.js";
@@ -463,6 +465,24 @@ test("R02/R03 links: every non-accepted link form is refused as link-form (locke
     // R06: pandoc's GFM reader links "www." after "." or "-".
     [".www.rival.example/promo?utm_source=blog", ["link-form"]],
     ["-www.rival.example/promo?utm_source=blog", ["link-form"]],
+    // R07: the angle-autolink opener refuses whatever follows it, so a Unicode space or a character
+    // reference that decodes to a space or "<" cannot end the match before the competitor host.
+    ["<http:rival.example/a&#32;b?utm_source=blog>", ["link-form"]],
+    ["<http:rival.example/a\u00a0b?utm_source=blog>", ["link-form"]],
+    ["<http:rival.example/a\u2003b?utm_source=blog>", ["link-form"]],
+    ["<http:rival.example/a&lt;b?utm_source=blog>", ["link-form"]],
+    ["<http:rival.example/a&NewLine;b?utm_source=blog>", ["link-form"]],
+    ["<sales&#32;team@rival.example>", ["link-form", "link-form"]],
+    // R08 (mutation matrix): the e-mail opener needs no closing ">" and does not stop at a Unicode
+    // space; an opener written as a character reference is still refused (a pipeline that decodes
+    // entities before rendering would link it); an accepted link inside the opener cannot split it.
+    ["<sales\u00a0team@rival.example>", ["link-form", "link-form"]],
+    ["Write to <sales@rival.example for a quote.", ["link-form", "link-form"]],
+    ["&lt;javascript:alert(1)&gt;", ["link-form"]],
+    ["<sales[](/ok)@rival.example>", ["link-form"]],
+    // R07 controls: a genuine code span and a lone "<" beside accepted links still pass.
+    ["Type `<http:rival.example/a b>` to see the raw form.", []],
+    ["a<b and [Ours](https://averyquill.example/permits)", []],
     ["[Rule](https://records.gov/a&amp;b)", []],
     ["[Rule](https://records.gov/x)", []],
     ["![Chart](/images/chart.png)", []],
@@ -726,6 +746,71 @@ test("R03 timing: pathological link punctuation is checked in linear time", () =
       fn(body);
       assert.ok(performance.now() - t < 100, `${fn.name} on ${body.slice(0, 4)}...`);
     }
+  }
+});
+
+test("R08 trims and windows: quotes and hyphens are trimmed at both ends; a negation two words back still counts", () => {
+  // Body side: a leading or trailing quote or hyphen is not part of the word.
+  const stems = bodyStems("'Permits' and contractors' rules for -inspections-");
+  for (const term of ["permits", "contractors", "inspections"]) assert.ok(termCovered(term, stems), term);
+  assert.deepEqual([...stems].filter((s) => /['-]/.test(s)), []);
+  // Title side: quoted and possessive title words are covered by the plain words in the body.
+  const article = { title: "'Permits' Contractors' -Inspections-", body: "Permits, contractors and inspections are covered here." };
+  const codes = checkEditorialStandard({ article, site: R02_SITE }).map((f) => f.code);
+  assert.ok(!codes.includes("title-promise"), codes.join(","));
+  // The negation window reaches back past two ordinary words (more than 12 characters).
+  const { brandPatterns } = resolveStandard(R02_SITE);
+  assert.equal(isPromotional("Never casually sign up for a card you cannot pay off.", brandPatterns), false);
+  assert.equal(isPromotional("Casually sign up for a card you cannot pay off.", brandPatterns), true, "control: unnegated");
+});
+
+test("R08 trims are observable: a trimmed title fragment is too short to be a term; a trimmed body word can join", () => {
+  // stem() drops every quote and hyphen, so the trim shows only where the UNSTEMMED word is read:
+  // the title filter (length >= 3, stopwords) and the alphabetic test before body words are joined.
+  const body = "Permits are covered here.";
+  const promise = (title, b = body) =>
+    checkEditorialStandard({ article: { title, body: b }, site: R02_SITE }).map((f) => f.code).includes("title-promise");
+  // Trailing: "ab-" trims to "ab" (two letters), which is not a title term.
+  assert.equal(promise("Permits ab- cd- ef-"), false, "trailing hyphen trimmed");
+  assert.equal(promise("Permits ab' cd' ef'"), false, "trailing quote trimmed");
+  assert.equal(promise("Permits abx cdx efx"), true, "control: three-letter terms the body lacks do trigger");
+  // Leading: "'ab" and "-ab" trim the same way.
+  assert.equal(promise("Permits 'ab 'cd 'ef"), false, "leading quote trimmed");
+  assert.equal(promise("Permits -ab -cd -ef"), false, "leading hyphen trimmed");
+  // Body join: "'e commerce" joins to "ecommerce" only once the leading quote is trimmed.
+  const stems = bodyStems("Read about 'e commerce today.");
+  assert.ok(termCovered("ecommerce", stems), "leading-quote word joined");
+  assert.ok(termCovered("ecommerce", bodyStems("Read about e commerce today.")), "control: plain join");
+  assert.ok(!termCovered("ecommerce", bodyStems("Read about e. commerce today.")), "control: no join across punctuation");
+});
+
+test("R07 timing: title cleanup and brand matching scale linearly through validateArticle", () => {
+  const best = ([title, body]) => {
+    let ms = Infinity;
+    for (let i = 0; i < 3; i += 1) {
+      const t = performance.now();
+      const article = { ...APPROVED_SHAPE, title: title ?? APPROVED_SHAPE.title, body: `${APPROVED_SHAPE.body}\n\n${body}` };
+      const v = validateArticle({ article, site: R02_SITE, history: NO_HISTORY });
+      ms = Math.min(ms, performance.now() - t);
+      assert.ok(Array.isArray(v.warnings));
+    }
+    return ms;
+  };
+  // A pasted identifier "a----...b": the trailing-token trim retried from every hyphen (R07 F2).
+  // A long sentence of brand hits: the selling cue was rescanned per hit (R07 F2).
+  // A sentence of negated calls to action: the negation was re-read from the sentence start per match.
+  const inputs = {
+    "hyphen run in the title": (n) => [`Water Heater a${"-".repeat(n)}b`, "Water heaters need permits."],
+    "hyphen run in the body": (n) => [null, `Identifier a${"-".repeat(n)}b appears here.`],
+    "brand hits in one sentence": (n) => [null, `${"averyquill ".repeat(Math.ceil(n / 11))}today.`],
+    "negated calls to action": (n) => [null, `${"don't sign up, ".repeat(Math.ceil(n / 15))}then read on.`],
+  };
+  for (const [name, make] of Object.entries(inputs)) {
+    const small = best(make(16_000));
+    const large = best(make(64_000));
+    // Four times the input: linear stays near 4x; quadratic would be near 16x.
+    assert.ok(large < Math.max(small * 10, 20), `${name}: ${small.toFixed(1)} ms -> ${large.toFixed(1)} ms`);
+    assert.ok(large < 250, `${name} at 64k: ${large.toFixed(1)} ms`);
   }
 });
 

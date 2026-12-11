@@ -198,7 +198,11 @@ const RESIDUAL_LINK_FORMS = [
   ["inline or reference link", /\]\(|\]\[/, true],
   ["reference definition", /\]:/, true],
   ["HTML link", /<a[\s>/]|href\s*=/i],
-  ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>/i],
+  // Fail-closed on the opener alone (R07 of PR #70): "<" + scheme + ":" or "<" + local part + "@"
+  // refuses whatever follows, so neither a Unicode space (which JavaScript's \s matches and
+  // CommonMark's autolink grammar does not) nor a character reference that decodes to a terminator
+  // can end the match early. Read from the raw text first, then the decoded text.
+  ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:|<[^\x00-\x20<>@]+@/i],
   // "_www.host" is an italic GFM autolink, so "_" does not hide "www." (R04 of PR #70, second review).
   // GFM extended autolinks accept "_" and "-" in domain labels, and an e-mail autolink's last label
   // may be one character or end in a digit, so neither is required to look like a real host (R05).
@@ -393,8 +397,9 @@ export function parseLinks(body) {
     // Entity-decoded too: "https&#58;//host" can still be auto-linked by a renderer.
     const source = form === "angle-bracket autolink" ? textOutsideCode : inCode ? residue : outsideCode;
     const decoded = decodeEntities(source);
-    const m = re.exec(decoded);
-    if (m) refused.push({ form, sample: decoded.slice(Math.max(0, m.index - 20), m.index + 40).replace(/\s+/g, " ").trim() });
+    const hay = form === "angle-bracket autolink" && re.test(source) ? source : decoded;
+    const m = re.exec(hay);
+    if (m) refused.push({ form, sample: hay.slice(Math.max(0, m.index - 20), m.index + 40).replace(/\s+/g, " ").trim() });
   }
   return { links, refused };
 }
@@ -424,18 +429,28 @@ function unquoted(text) {
   return text.replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![a-z0-9])'[^'\n]+'(?![a-z0-9])/gi, " ");
 }
 
+// Bounded look-around windows keep each hit's check constant-size, so a sentence with many hits is
+// scanned in linear time (R07 of PR #70: rescanning the whole sentence per hit was quadratic). The
+// negation is a word plus at most two words before the hit; 256 characters covers it unless a word
+// is longer than about 120 characters (a known limit of an advisory check). OFFER_VERB is anchored
+// and spans at most 40 + 15 characters, so a 96-character window is exact.
+const NEGATION_WINDOW = 256;
+const OFFER_WINDOW = 96;
+
 function sellsInSentence(sentence) {
   for (const m of sentence.matchAll(new RegExp(CTA_PATTERN.source, "gi"))) {
-    if (!NEGATION_BEFORE.test(sentence.slice(0, m.index))) return true;
+    if (!NEGATION_BEFORE.test(sentence.slice(Math.max(0, m.index - NEGATION_WINDOW), m.index))) return true;
   }
   return false;
 }
 
 function brandSells(sentence, brandPatterns) {
+  const cue = SELLING_CUE.test(sentence);
   for (const re of brandPatterns) {
-    const m = new RegExp(re.source, "gi");
-    for (const hit of sentence.matchAll(m)) {
-      if (SELLING_CUE.test(sentence) || OFFER_VERB.test(sentence.slice(hit.index + hit[0].length))) return true;
+    for (const hit of sentence.matchAll(new RegExp(re.source, "gi"))) {
+      if (cue) return true;
+      const end = hit.index + hit[0].length;
+      if (OFFER_VERB.test(sentence.slice(end, end + OFFER_WINDOW))) return true;
     }
   }
   return false;
@@ -470,13 +485,24 @@ export function stem(word) {
   return w;
 }
 
+// Strip leading and trailing apostrophes and hyphens in one pass. The regex form
+// /^['-]+|['-]+$/ retried the trailing run from every hyphen of "a-----b", which was quadratic
+// (R07 of PR #70).
+function trimQuoteHyphen(w) {
+  let s = 0;
+  let e = w.length;
+  while (s < e && (w[s] === "'" || w[s] === "-")) s++;
+  while (e > s && (w[e - 1] === "'" || w[e - 1] === "-")) e--;
+  return w.slice(s, e);
+}
+
 function titleTerms(title) {
   return title
     .toLowerCase()
     .replace(/[’‘]/g, "'")
     .replace(/[^a-z0-9\s'-]/g, " ")
     .split(/\s+/)
-    .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
+    .map(trimQuoteHyphen)
     .filter((w) => (w.length >= 3 || /\d/.test(w)) && !TITLE_STOPWORDS.has(w));
 }
 
@@ -490,7 +516,7 @@ function titleTerms(title) {
 export function bodyStems(body) {
   const stems = new Set();
   for (const clause of visibleText(body).toLowerCase().replace(/’/g, "'").split(/[.!?;:,()[\]{}"“”\n]+/)) {
-    const tokens = clause.split(/[^a-z0-9'-]+/).map((w) => w.replace(/^['-]+|['-]+$/g, "")).filter(Boolean);
+    const tokens = clause.split(/[^a-z0-9'-]+/).map(trimQuoteHyphen).filter(Boolean);
     // A hyphenated token ("1099-k", "x-ray") is one written word: its joined form always counts.
     for (const t of tokens) if (t.includes("-")) stems.add(stem(t.replace(/-/g, "")));
     const words = tokens.flatMap((w) => w.split("-")).filter(Boolean);
