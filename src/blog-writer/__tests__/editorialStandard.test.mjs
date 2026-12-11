@@ -473,13 +473,41 @@ test("R02/R03 links: every non-accepted link form is refused as link-form (locke
     ["<http:rival.example/a&lt;b?utm_source=blog>", ["link-form"]],
     ["<http:rival.example/a&NewLine;b?utm_source=blog>", ["link-form"]],
     ["<sales&#32;team@rival.example>", ["link-form", "link-form"]],
-    // R08 (mutation matrix): the e-mail opener needs no closing ">" and does not stop at a Unicode
-    // space; an opener written as a character reference is still refused (a pipeline that decodes
-    // entities before rendering would link it); an accepted link inside the opener cannot split it.
+    // R08 (mutation matrix): the e-mail form does not stop at a Unicode space; an opener written as a
+    // character reference is still refused (a pipeline that decodes entities before rendering would
+    // link it); an accepted link inside the opener cannot split it. An unclosed "<" is not an
+    // autolink (R08 review F2), so only the bare-address form refuses the next row.
     ["<sales\u00a0team@rival.example>", ["link-form", "link-form"]],
-    ["Write to <sales@rival.example for a quote.", ["link-form", "link-form"]],
+    ["Write to <sales@rival.example for a quote.", ["link-form"]],
     ["&lt;javascript:alert(1)&gt;", ["link-form"]],
     ["<sales[](/ok)@rival.example>", ["link-form"]],
+    // R08 review F1: a "[" after an odd run of backslashes is literal, so its destination is prose that
+    // GFM autolinks (pandoc gfm links rival.example in each refused row; commonmark links nothing).
+    ["\\[guide](/archive#https://rival.example/x?utm_source=blog)", ["link-form", "link-form"]],
+    ["\\\\\\[guide](/archive/https://rival.example/x)", ["link-form", "link-form"]],
+    ["\\[guide](/archive;www.rival.example/x)", ["link-form", "link-form"]],
+    ["\\[guide](/;person@rival.example)", ["link-form", "link-form"]],
+    // Literal link syntax that renders no link is refused like any other residual "](" (fail closed).
+    ["!\\[a](/x)", ["link-form"]],
+    // R08 review F2: the angle form follows CommonMark's grammar, which pandoc also links through DEL.
+    ["<Note:Keep>", ["link-form"]],
+    ["<y@t>", ["link-form"]],
+    ["<http:rival.example/a\u007fb>", ["link-form"]],
+    // A Unicode space inside an angle e-mail run does not end the run: CommonMark links none of these,
+    // GFM links the ASCII address inside the brackets, and both the run and the address are refused.
+    ["Write <sales@rival.example\u00a0x> today.", ["link-form", "link-form"]],
+    ["Write <x@rival.example\u3000> today.", ["link-form", "link-form"]],
+    // R08 controls: an even backslash run leaves an ordinary link (both readers link the relative
+    // destination), "\\![" is a link after a literal "!", and prose with "<" that no reader links passes.
+    ["\\\\[guide](/archive#https://rival.example/x?utm_source=blog)", []],
+    ["\\![a](/x)", []],
+    ["Some manuals print <Note: Keep this vent clear> beside the diagram.", []],
+    ["The recovered label reads <Note: Keep the intake clear.", []],
+    ["The formula is x<y@t while the valve is open.", []],
+    ["The printed notation is &lt;Note: Check the fitting.", []],
+    ["If a<b:c, use the larger value.", []],
+    ["Read the value in <Water Heater Model> first.", []],
+    ["<http:rival.example/a\t b>", []],
     // R07 controls: a genuine code span and a lone "<" beside accepted links still pass.
     ["Type `<http:rival.example/a b>` to see the raw form.", []],
     ["a<b and [Ours](https://averyquill.example/permits)", []],
@@ -601,6 +629,10 @@ test("R03 advisories: locked promotion and title table; advisories never change 
     ["Code", "The code changed in 2026.\n\nSign up for county emergency alerts.", ["promotional-share"]],
     // LIMIT: one-ending stems do not relate irregular forms ("ran"/"running", "swam"/"swimming").
     ["Running and Swimming Permits", "Pools need permits. Anyone who ran or swam there must register; permits are issued by the county.", ["title-promise"]],
+    // LIMIT (R08): the 256-character negation slice can start inside a word, so "Unnever" at exactly
+    // that distance reads as "never"; one space fewer or more and the call to action is advised.
+    ["Code", "The code changed in 2026.\n\nUnnever" + " ".repeat(250) + " sign up today.", []],
+    ["Code", "The code changed in 2026.\n\nUnnever" + " ".repeat(251) + " sign up today.", ["promotional-share"]],
     // LIMIT: code spans are scanned as text.
     ["Code", "The code changed in 2026, so check the rule.\n\n`Avery Quill can file it; sign up today`", ["promotional-share"]],
   ];

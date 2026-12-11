@@ -48,6 +48,10 @@
  *     is refused as link-form even though a renderer would show it as code.
  *   - An e-mail address with a non-ASCII local part ("ü@host") is not detected. cmark-gfm does not
  *     link it; pandoc's GFM reader does (R06 of PR #70, recorded under the closure rule).
+ *   - The negation look-back is a 256-character slice, so it can start inside a word. A word that ends
+ *     in a negation ("Unnever") exactly at that distance reads as a negation, and that call to action
+ *     is not advised (R08 of PR #70, advisory). Promotion only advises, so this can hide an advisory,
+ *     never block a draft.
  */
 
 export const DEFAULT_MAX_PROMOTIONAL_SHARE = 0.25;
@@ -198,11 +202,15 @@ const RESIDUAL_LINK_FORMS = [
   ["inline or reference link", /\]\(|\]\[/, true],
   ["reference definition", /\]:/, true],
   ["HTML link", /<a[\s>/]|href\s*=/i],
-  // Fail-closed on the opener alone (R07 of PR #70): "<" + scheme + ":" or "<" + local part + "@"
-  // refuses whatever follows, so neither a Unicode space (which JavaScript's \s matches and
-  // CommonMark's autolink grammar does not) nor a character reference that decodes to a terminator
-  // can end the match early. Read from the raw text first, then the decoded text.
-  ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:|<[^\x00-\x20<>@]+@/i],
+  // CommonMark's own autolink grammar (R08 of PR #70): "<" + scheme + ":" or "<" + local part + "@",
+  // then a run that excludes only C0 controls, space, "<" and ">" (pandoc links through DEL, so DEL
+  // stays in the run), closed by ">". A Unicode space (which JavaScript's \s matches and the grammar
+  // does not) or a character reference that decodes to a terminator cannot end the match early
+  // (R07), and prose such as "<Note: keep clear>" or "x<y@t", which no renderer links, is not
+  // refused (R08). An e-mail run that holds a Unicode space is still refused, although CommonMark links
+  // none and GFM links only the ASCII address inside it (fail closed, R09 matrix). Read from the raw text
+  // first, then the decoded text.
+  ["angle-bracket autolink", /<[a-z][a-z0-9+.-]{1,31}:[^\x00-\x20<>]*>|<[^\x00-\x20<>@]+@[^\x00-\x20<>]*>/i],
   // "_www.host" is an italic GFM autolink, so "_" does not hide "www." (R04 of PR #70, second review).
   // GFM extended autolinks accept "_" and "-" in domain labels, and an e-mail autolink's last label
   // may be one character or end in a digit, so neither is required to look like a real host (R05).
@@ -365,7 +373,14 @@ export function parseLinks(body) {
   const refused = [];
   // Every estate renderer turns [text](url) into a link even inside a code span, so link syntax is
   // parsed in code too. Replacements keep the length, so code offsets still line up with the residue.
-  const residue = text.replace(ACCEPTED_LINK, (raw, label, dest) => {
+  const residue = text.replace(ACCEPTED_LINK, (raw, label, dest, offset) => {
+    // A "[" after an odd run of backslashes is literal text, not a link opener, so the destination is
+    // prose a GFM renderer may still autolink (R08 of PR #70: "\[a](/p#https://rival/x)"). It stays in
+    // the residue, where "](" refuses it. Each match counts only the run just before it: linear.
+    // An image opener "![" is never escaped at its "[" (the character before it is "!").
+    let bs = 0;
+    if (raw[0] === "[") for (let i = offset - 1; i >= 0 && text[i] === "\\"; i--) bs++;
+    if (bs % 2 === 1) return raw;
     const destination = decodeEntities(dest);
     // The decoded destination must still satisfy the raw grammar: a reference this module cannot
     // decode, or one that decodes to whitespace, a backslash or a delimiter, could move the host,
