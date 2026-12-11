@@ -16,6 +16,7 @@
  * any issue as fatal before queue admission.
  */
 
+import { checkEditorialStandard } from "./editorialStandard.js";
 export const TITLE_MIN = 20;
 export const TITLE_MAX = 70;
 export const META_MIN = 70;
@@ -87,7 +88,7 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
     }
   }
   if (issues.length > 0) {
-    return { ok: false, issues };
+    return { ok: false, issues, warnings: [] };
   }
 
   // Unsupported fields are a contract breach, not a curiosity: they mean the
@@ -205,7 +206,17 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
     }
   }
 
-  return { ok: issues.length === 0, issues };
+  // ── editorial standard ───────────────────────────────────────────────────
+  // Errors (link form, tracking, competitor and citation hosts) block like any
+  // other issue. Advisories (title coverage, promotional opening and share) are
+  // returned as `warnings` and never decide `ok`; see editorialStandard.js for
+  // why. Per-site thresholds live in contentContext.editorialStandard.
+  const warnings = [];
+  for (const f of checkEditorialStandard({ article, site })) {
+    (f.severity === "advisory" ? warnings : issues).push(f);
+  }
+
+  return { ok: issues.length === 0, issues, warnings };
 }
 
 /** Image acceptance, kept beside article validation so both fail the same way. */

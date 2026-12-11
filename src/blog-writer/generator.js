@@ -23,6 +23,7 @@
  */
 
 import { slugify, MIN_H2_COUNT, BODY_MIN_WORDS } from "./validators.js";
+import { normalizeHost, resolveStandard } from "./editorialStandard.js";
 
 /**
  * The response contract.
@@ -135,6 +136,61 @@ export function isUnfundedResponse(status, body) {
  * Build the instruction from the site's registered context. Nothing here is
  * site-coded: every site-specific value arrives through `site`.
  */
+/**
+ * The LINKS lines: the rules validation enforces, built from the site's resolved editorial
+ * standard so the prompt never forbids what validation permits or offers what it refuses
+ * (independent review R03 of PR #70: a competitor list naming the site's own host was printed as
+ * forbidden although own-host links always pass).
+ */
+export function linkPolicyLines(site) {
+  const std = resolveStandard(site);
+  const lines = [
+    "- write every link as [text](https://host/path) or [text](/path), on one line, with no title and no spaces, " +
+      "parentheses or angle brackets in the destination; no bare URLs, www. addresses, e-mail addresses, " +
+      "reference-style links, HTML links or <...> links; put example addresses, URLs and markup in a fenced code block " +
+      "(``` at the start of its own line, not indented, closed by ```), or in `code` on a single line of its paragraph",
+    "- links carry no tracking parameters (utm_*, gclid, fbclid and similar click identifiers)",
+  ];
+  if (std.siteHost) lines.push(`- links to ${std.siteHost} and its subdomains are always allowed`);
+  if (std.citationHosts === null) {
+    lines.push("- cite authoritative primary sources for facts and figures where they exist");
+  } else if (std.citationHosts.length === 0) {
+    lines.push(`- no other external links: name sources in the text without linking to them`);
+  } else {
+    lines.push(`- cite primary sources for facts and figures; other external links may point only to: ${std.citationHosts.join(", ")}`);
+  }
+  const ownHost = (c) => std.siteHost && normalizeHost(c.replace(/^\./, "")) &&
+    (std.siteHost === normalizeHost(c.replace(/^\./, "")) || std.siteHost.endsWith(`.${normalizeHost(c.replace(/^\./, ""))}`) ||
+      normalizeHost(c.replace(/^\./, "")).endsWith(`.${std.siteHost}`));
+  const competitors = std.competitorHosts.filter((c) => !ownHost(c));
+  if (competitors.length) lines.push(`- never link to: ${competitors.join(", ")}`);
+  return lines;
+}
+
+/**
+ * The READER VALUE lines: editorial advice that is reported, never enforced (title coverage and
+ * promotion are advisories since the R03 reassessment of PR #70). Built from the same resolved
+ * standard, and percentages are floored so a 0.999 limit reads "99%", not "100%".
+ */
+export function readerValueLines(site) {
+  const std = resolveStandard(site);
+  const name = site.name ?? site.domain;
+  const share = std.maxPromotionalShare;
+  const lines = ["- write for a reader who will never buy anything here: the article must be useful on its own"];
+  if (std.minTitleCoverage > 0) {
+    lines.push("- deliver what the title promises: explain each important word of the title in the body text");
+  }
+  if (!std.allowPromotionalOpening) {
+    lines.push("- open with the answer or the key information, not with the site, the business or a call to action");
+  }
+  if (share < 1) {
+    lines.push(share === 0
+      ? `- do not promote ${name} or its services anywhere in the body`
+      : `- mention ${name} or its services at most briefly, near the end; keep promotion to at most ${Math.floor(share * 100)}% of paragraphs`);
+  }
+  return lines;
+}
+
 export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence, history, constraints, plannedTopic = null }) {
   const ctx = site.contentContext;
   const prohibited = [...new Set([...(ctx.prohibitedTerms ?? [])])];
@@ -165,6 +221,12 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
       : null,
     "- forbidden everywhere: cure, cures, guarantee, guaranteed, miracle, clinically proven, FDA approved",
     "- make no claim you cannot support; do not invent statistics, studies, names, or outcomes",
+    "",
+    "LINKS. Checked; an article that breaks one of these is rejected:",
+    ...linkPolicyLines(site),
+    "",
+    "READER VALUE. Reviewed, not a rejection rule; departures are reported with the article:",
+    ...readerValueLines(site),
     "",
     history.titles.length
       ? `ALREADY PUBLISHED. Do not repeat or near-duplicate these topics:\n${history.titles.map((t) => `- ${t}`).join("\n")}`
@@ -198,9 +260,23 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
  * closed. It is NOT a fallback: a repair that still fails validation publishes
  * nothing.
  */
+/**
+ * Issue details come from validators, but a repair prompt must never crash on a malformed one
+ * (an object without toString, a cyclic value): render what is printable, else a fallback phrase.
+ */
+function detailText(detail, fallback) {
+  const one = (v) => {
+    if (typeof v === "string") return v.trim() || null;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    return null;
+  };
+  const parts = (Array.isArray(detail) ? detail : [detail]).map(one).filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : fallback;
+}
+
 export const CORRECTION_INSTRUCTIONS = {
   "body-too-short": (issue) => {
-    const actual = Number(issue.detail) || 0;
+    const actual = Number(detailText(issue.detail, "0")) || 0;
     const deficit = Math.max(0, BODY_MIN_WORDS - actual);
     return (
       `LENGTH: actualWords=${actual}, requiredWords=${BODY_MIN_WORDS}, deficitWords=${deficit}. ` +
@@ -212,22 +288,36 @@ export const CORRECTION_INSTRUCTIONS = {
   },
   "body-too-long": () => "LENGTH: the article is too long. Tighten, do not delete a whole section.",
   structure: (issue) =>
-    `STRUCTURE: only ${issue.detail ?? "too few"} sections were usable. Return at least ` +
+    `STRUCTURE: only ${detailText(issue.detail, "too few")} sections were usable. Return at least ` +
     `${MIN_H2_COUNT} entries in "sections", each with a distinct heading and real prose.`,
   "truncated-body": () => "TERMINATION: the last section stopped mid-sentence. Finish it.",
   "topic-drift": (issue) =>
-    `TOPIC: the article did not cover its assigned keyword "${issue.detail}". Rewrite so the ` +
+    `TOPIC: the article did not cover its assigned keyword "${detailText(issue.detail, "")}". Rewrite so the ` +
     `keyword is the actual subject, used naturally in the title and opening paragraph.`,
   "prohibited-term": (issue) =>
-    `FORBIDDEN WORDING: "${issue.detail}" is not permitted on this site. Express the idea ` +
+    `FORBIDDEN WORDING: "${detailText(issue.detail, "")}" is not permitted on this site. Express the idea ` +
     `differently. Do NOT simply delete the word and leave a sentence that no longer makes sense.`,
   "title-length": (issue) =>
-    `TITLE: ${issue.detail} characters. Rewrite it to fit the stated range, no trailing period.`,
+    `TITLE: ${detailText(issue.detail, "the wrong number of")} characters. Rewrite it to fit the stated range, no trailing period.`,
   "meta-length": (issue) =>
-    `META DESCRIPTION: ${issue.detail} characters. Rewrite it to fit the stated range.`,
+    `META DESCRIPTION: ${detailText(issue.detail, "the wrong number of")} characters. Rewrite it to fit the stated range.`,
   "duplicate-title": () => "DUPLICATE: that title is already published. Choose a different angle.",
   "duplicate-slug": () => "DUPLICATE: that slug is already published. Choose a different angle.",
   "placeholder-residue": () => "PLACEHOLDER: remove template or model residue and write the real text.",
+  // title-promise, promotional-opening and promotional-share are advisories: they are reported
+  // with the article and never reach a repair prompt, so they have no correction here.
+  "tracking-link": (issue) => `LINKS: remove tracking parameters from ${detailText(issue.detail, "the flagged link")}.`,
+  "competitor-link": (issue) => `LINKS: remove the link to ${detailText(issue.detail, "the flagged host")}; it is a competitor.`,
+  "citation-host": (issue) =>
+    `SOURCES: the link to ${detailText(issue.detail, "the flagged host")} is not an allowed source for this site. Cite an allowed ` +
+    "authoritative source instead, or remove the link.",
+  "link-form": (issue) =>
+    `LINK FORM: ${detailText(issue.detail, "a link")} is not allowed. Write every link as [text](https://host/path) or ` +
+    "[text](/path) on one line, with no title and no spaces, parentheses or angle brackets in the destination. " +
+    "Do not write bare URLs, www. addresses, e-mail addresses, reference-style links or HTML links; " +
+    "put an example address, URL or markup in a fenced code block (``` at the start of its own line, not indented, closed by ```), " +
+    "or in `code` on a single line of its paragraph.",
+  "editorial-scan-limit": () => "LENGTH: the body is far too long. Rewrite it within the stated word range.",
 };
 
 /**
@@ -243,7 +333,7 @@ export const CORRECTION_INSTRUCTIONS = {
 export function buildRepairPrompt({ basePrompt, previous, issues }) {
   const corrections = issues.map((issue) => {
     const build = CORRECTION_INSTRUCTIONS[issue.code];
-    return `- ${build ? build(issue) : issue.message}`;
+    return `- ${build ? build(issue) : detailText(issue.message, "Fix the reported problem.")}`;
   });
   return [
     basePrompt,

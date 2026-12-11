@@ -360,7 +360,13 @@ export async function runBlogWriterPipeline({ siteId, occurrence, mode = "dry-ru
         validation.issues,
       );
     }
-    record("validate-article", true, `${article.body.trim().split(/\s+/).length} words`);
+    // Editorial advisories never block; they travel with the proof so a reviewer sees them.
+    const advisories = validation.warnings.map((w) => w.code);
+    record(
+      "validate-article",
+      true,
+      `${article.body.trim().split(/\s+/).length} words` + (advisories.length ? `; advisories: ${advisories.join(", ")}` : ""),
+    );
 
     // ── 9/10. image acquisition + validation ──────────────────────────────
     const acquired = await acquireImage({
