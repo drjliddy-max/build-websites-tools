@@ -15,6 +15,10 @@
       "types": "./src/first-party-beacon.d.ts",
       "default": "./src/first-party-beacon.js"
     },
+    "./purchase-attribution": {
+      "types": "./src/purchase-attribution.d.ts",
+      "default": "./src/purchase-attribution.js"
+    },
     "./sitemap": {
       "types": "./src/sitemap.d.ts",
       "default": "./src/sitemap.js"
