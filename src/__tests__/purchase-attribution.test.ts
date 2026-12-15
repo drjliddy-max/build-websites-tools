@@ -101,7 +101,7 @@ test("aggregateAttributedPurchaseEvidence separates attempts, confirmed purchase
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", created_at: "2027-01-05T10:00:00Z" },
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", created_at: "2027-01-08T10:00:00Z" },
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", created_at: "2027-01-12T10:00:00Z" },
-      // Unrelated page attempt — ignored
+      // Unrelated page attempt: ignored
       { landing_page: "https://adaauditreport.com/ada-compliance-audit", created_at: "2027-01-10T10:00:00Z" },
     ],
     purchases: [
@@ -109,11 +109,11 @@ test("aggregateAttributedPurchaseEvidence separates attempts, confirmed purchase
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", status: "paid", purchase_classification: "external_customer", amount_cents: 4900, paid_at: "2027-01-05T10:05:00Z" },
       // Confirmed external customer purchase later fully refunded ($49)
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", status: "paid", purchase_classification: "refunded", amount_cents: 4900, refunded_amount_cents: 4900, paid_at: "2027-01-08T10:05:00Z" },
-      // Owner test transaction — excluded!
+      // Owner test transaction: excluded!
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", status: "paid", purchase_classification: "owner_test", amount_cents: 4900, paid_at: "2027-01-12T10:05:00Z" },
-      // Pre-deploy purchase — excluded!
+      // Pre-deploy purchase: excluded!
       { landing_page: "https://adaauditreport.com/blog/is-my-website-ada-compliant", status: "paid", purchase_classification: "external_customer", amount_cents: 4900, paid_at: "2026-12-10T10:05:00Z" },
-      // Unrelated page purchase — excluded!
+      // Unrelated page purchase: excluded!
       { landing_page: "https://adaauditreport.com/ada-compliance-audit", status: "paid", purchase_classification: "external_customer", amount_cents: 4900, paid_at: "2027-01-15T10:05:00Z" },
     ],
   });

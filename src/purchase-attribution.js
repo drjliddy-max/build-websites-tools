@@ -1,4 +1,4 @@
-// purchase-attribution — reusable, cookieless, PII-free first-touch landing-page
+// purchase-attribution: reusable, cookieless, PII-free first-touch landing-page
 // and experiment attribution contract shared across applicable portfolio websites.
 //
 // Privacy contract:
