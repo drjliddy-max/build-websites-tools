@@ -11,6 +11,8 @@
  * an entry in this shape plus a keyword source. Nothing else.
  */
 
+import { editorialStandardError } from "./editorialStandard.js";
+
 /** Registration fields that must be present and non-empty. */
 const REQUIRED = [
   "siteId",
@@ -95,6 +97,8 @@ export function validateRegistration(site) {
       throw new RegistrationError(site.siteId, "prohibitedTerms entries must be non-empty strings");
     }
   }
+  const editorialError = editorialStandardError(ctx.editorialStandard, site.domain);
+  if (editorialError) throw new RegistrationError(site.siteId, editorialError);
 
   const image = site.imagePolicy;
   if (typeof image.required !== "boolean") {
