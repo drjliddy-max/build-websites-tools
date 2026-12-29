@@ -133,3 +133,41 @@ test("the jeffrystein shape: indexed but nav does not link the surface", async (
   assert.equal(ev.indexContainsArticle, true);
   assert.equal(ev.discoverySurfaceReachable, false, "observed-absent, not unknown");
 });
+
+test("HTML-encoded entities in rendered <title> are decoded before identity verification (jeffrystein #47075657522)", async () => {
+  const plan = resolveEvidencePlan(site(), { slug: "buyers-guide" });
+  const ev = await collectPublicationEvidence(plan, {
+    expectedTitle: "Association Conference Keynote Speaker: A Buyer's Guide & Checklist",
+    fetchImpl: fetcher({
+      "https://example.com/blog/buyers-guide": {
+        body: '<title>Association Conference Keynote Speaker: A Buyer&#x27;s Guide &amp; Checklist | Example</title><img src="/photos/buyers-guide-1.jpg">body text',
+      },
+      "https://example.com/blog": { body: '<a href="/blog/buyers-guide">Guide</a>' },
+      "https://example.com/": { body: '<a href="/blog">Blog</a>' },
+      "https://example.com/sitemap.xml": { body: "<loc>https://example.com/blog/buyers-guide</loc>" },
+    }),
+  });
+  assert.equal(ev.renderedTitle, "Association Conference Keynote Speaker: A Buyer's Guide & Checklist | Example");
+  const verdict = evaluatePublication(
+    { ...ev, artifactCommitted: true, metadataValid: true, expectedSlug: "buyers-guide", renderedSlug: "buyers-guide",
+      mediaRequired: true, mediaPersisted: true, intendedHeroUrl: "/photos/buyers-guide-1.jpg", heroFetchStatus: 200 },
+    plan.applicability,
+  );
+  assert.equal(verdict.classification, CLASSIFICATION.PUBLISHED);
+});
+
+test("HTML entity decoding is single-pass and never double-decodes", async () => {
+  const plan = resolveEvidencePlan(site(), { slug: "entities" });
+  const ev = await collectPublicationEvidence(plan, {
+    expectedTitle: "Literal &#x27; &amp; Check",
+    fetchImpl: fetcher({
+      "https://example.com/blog/entities": {
+        body: '<title>Literal &amp;#x27; &amp;amp; Check</title><img src="/photos/entities-1.jpg">body',
+      },
+      "https://example.com/blog": { body: '<a href="/blog/entities">E</a>' },
+      "https://example.com/": { body: '<a href="/blog">Blog</a>' },
+      "https://example.com/sitemap.xml": { body: "<loc>https://example.com/blog/entities</loc>" },
+    }),
+  });
+  assert.equal(ev.renderedTitle, "Literal &#x27; &amp; Check");
+});
