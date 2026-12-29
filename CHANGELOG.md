@@ -4,6 +4,10 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-29
+
+- Backported #72 to v0.36.0. The blog verifier decodes HTML entities in rendered page titles once, so an encoded apostrophe, ampersand or quote matches the expected article title.
+
 ## [0.36.0] - 2026-11-16
 
 - `blog-writer`: provider failures now name their cause. A hosted response that says the account has no usable credit (HTTP 402 `billing_error`, or HTTP 400 whose message says the credit balance is too low) fails with `PROVIDER_UNFUNDED`: one call, no repair retries, route outcome `hosted:unfunded`, and the run's failure reason starts with `PROVIDER_UNFUNDED:`. A local model server that does not answer (for example a GitHub-hosted runner with no Ollama) is `local:unreachable` with code `LOCAL_MODEL_UNREACHABLE`; a timeout abort is not reclassified.

@@ -110,6 +110,38 @@ export function extractRenderedHero(html, { fallbackMarkers = [] } = {}) {
  * for not-observed. A failed fetch yields `undefined`, which the contract turns into
  * UNKNOWN and therefore not-PUBLISHED. A fetch error must never read as a clean absence.
  */
+const NAMED_HTML_ENTITIES = Object.freeze({
+  amp: "&",
+  apos: "\x27",
+  quot: "\"",
+  lt: "<",
+  gt: ">",
+  nbsp: " ",
+});
+
+/**
+ * Decode standard HTML entities in a single pass (never double-decoding).
+ * Next.js SSR encodes apostrophes (&#x27;, &#39;), ampersands (&amp;), and quotes (&quot;)
+ * inside <title>, which otherwise triggers false ARTICLE_IDENTITY_INVALID failures against
+ * plain-text expected titles (observed in production on jeffrystein-web #47075657522).
+ */
+export function decodeHtmlEntities(text) {
+  if (typeof text !== "string") return text;
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (match, entity) => {
+    const lower = entity.toLowerCase();
+    if (Object.hasOwn(NAMED_HTML_ENTITIES, lower)) return NAMED_HTML_ENTITIES[lower];
+    if (lower.startsWith("#x")) {
+      const cp = Number.parseInt(lower.slice(2), 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (lower.startsWith("#")) {
+      const cp = Number.parseInt(lower.slice(1), 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    return match;
+  });
+}
+
 export async function collectPublicationEvidence(plan, { fetchImpl, expectedTitle, occurrenceKey } = {}) {
   const get = async (url) => {
     if (!url) return undefined;
@@ -134,7 +166,7 @@ export async function collectPublicationEvidence(plan, { fetchImpl, expectedTitl
   return {
     routeStatus: article?.status,
     renderedBodyLength: article?.body === undefined ? undefined : article.body.length,
-    renderedTitle: article?.body === undefined ? undefined : (article.body.match(/<title>([^<]*)/i)?.[1] ?? null),
+    renderedTitle: article?.body === undefined ? undefined : ((raw) => (raw === null ? null : decodeHtmlEntities(raw)))(article.body.match(/<title>([^<]*)/i)?.[1] ?? null),
     expectedTitle,
     occurrenceKey,
     renderedHeroUrl: hero === undefined ? undefined : hero === null ? null : hero.url,
