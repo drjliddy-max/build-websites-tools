@@ -28,6 +28,8 @@
  * it has not earned.
  */
 
+import { serializeStructuredFrontmatter } from "./readerFirst.js";
+
 export class PublicationError extends Error {
   constructor(stage, message, detail) {
     super(message);
@@ -57,6 +59,7 @@ export function serializeDraft({ article, image, occurrence }) {
     if (image.provider) lines.push(`image_provider: "${esc(image.provider)}"`);
     if (image.photographer) lines.push(`image_credit: "${esc(image.photographer)}"`);
   }
+  lines.push(...serializeStructuredFrontmatter(article));
   lines.push("---", "", article.body.trim(), "");
   return lines.join("\n");
 }

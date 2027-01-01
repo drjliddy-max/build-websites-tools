@@ -16,7 +16,9 @@
  * any issue as fatal before queue admission.
  */
 
-import { checkEditorialStandard } from "./editorialStandard.js";
+import { checkEditorialStandard, resolveStandard } from "./editorialStandard.js";
+import { checkAntiSlop } from "./antiSlop.js";
+import { validateStructuredFields } from "./readerFirst.js";
 export const TITLE_MIN = 20;
 export const TITLE_MAX = 70;
 export const META_MIN = 70;
@@ -77,7 +79,7 @@ export { slugify };
  * @param site     validated registration
  * @param history  { slugs: string[], titles: string[] } already published
  */
-export function validateArticle({ article, site, history = { slugs: [], titles: [] } }) {
+export function validateArticle({ article, site, history = { slugs: [], titles: [] }, occurrence = null }) {
   const issues = [];
   const ctx = site.contentContext;
 
@@ -96,6 +98,7 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
   const ALLOWED = new Set([
     "title", "slug", "metaDescription", "body", "imageQuery",
     "keyword", "supportingKeywords", "generation",
+    "shortAnswer", "faq", "sources", "lastReviewed",
   ]);
   for (const key of Object.keys(article)) {
     if (!ALLOWED.has(key)) {
@@ -214,6 +217,18 @@ export function validateArticle({ article, site, history = { slugs: [], titles: 
   const warnings = [];
   for (const f of checkEditorialStandard({ article, site })) {
     (f.severity === "advisory" ? warnings : issues).push(f);
+  }
+
+  // ── anti-AI-slop gate (reused from EFileForMe editorial standard) ───────
+  if (resolveStandard(site).antiSlop) {
+    for (const f of checkAntiSlop(article)) {
+      issues.push(f);
+    }
+  }
+
+  // ── optional structured reader-first fields & contextual internal links ─
+  for (const f of validateStructuredFields({ article, site, occurrence })) {
+    issues.push(f);
   }
 
   return { ok: issues.length === 0, issues, warnings };

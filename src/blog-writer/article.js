@@ -132,3 +132,10 @@ export function validateArticleAttributes(attributes = {}, { imageRequired = fal
   }
   return { ok: issues.length === 0, issues, hero };
 }
+
+export {
+  parseStructuredArticleMeta,
+  buildFaqPageJsonLd,
+  formatExternalLinkAttrs,
+  renderReaderFirstSections,
+} from "./readerFirst.js";

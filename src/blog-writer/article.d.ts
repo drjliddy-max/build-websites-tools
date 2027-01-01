@@ -48,3 +48,34 @@ export function validateArticleAttributes(
   attributes?: ArticleAttributes,
   options?: { imageRequired?: boolean },
 ): ArticleValidation;
+
+export interface StructuredSource {
+  org: string;
+  label: string;
+  url: string;
+}
+
+export interface StructuredFaqItem {
+  question: string;
+  answer: string;
+}
+
+export interface StructuredArticleMeta {
+  shortAnswer: string | null;
+  lastReviewed: string | null;
+  sources: StructuredSource[];
+  faq: StructuredFaqItem[];
+}
+
+export function parseStructuredArticleMeta(attributes?: ArticleAttributes): StructuredArticleMeta;
+
+export function buildFaqPageJsonLd(faq?: readonly StructuredFaqItem[] | null): Record<string, unknown> | null;
+
+export function formatExternalLinkAttrs(url?: string): { target?: "_blank"; rel?: "noopener noreferrer" };
+
+export function renderReaderFirstSections(input?: {
+  shortAnswer?: string | null;
+  lastReviewed?: string | null;
+  sources?: readonly StructuredSource[];
+  faq?: readonly StructuredFaqItem[];
+}): string;

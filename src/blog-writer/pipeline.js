@@ -335,8 +335,9 @@ export async function runBlogWriterPipeline({ siteId, occurrence, mode = "dry-ru
       occurrence,
       history,
       constraints: CONSTRAINTS,
-      validate: (candidate) => validateArticle({ article: candidate, site, history }),
+      validate: (candidate) => validateArticle({ article: candidate, site, history, occurrence }),
       maxAttempts: deps.maxGenerationAttempts ?? 3,
+      reviewedOn: deps.reviewedOn ?? null,
     };
     const article = providers.length === 1
       ? await generateArticle({ ...generationArgs, provider: providers[0] })
@@ -351,7 +352,7 @@ export async function runBlogWriterPipeline({ siteId, occurrence, mode = "dry-ru
     });
 
     // ── 8. validate independently, after generation ──────────────────────
-    const validation = validateArticle({ article, site, history });
+    const validation = validateArticle({ article, site, history, occurrence });
     if (!validation.ok) {
       throw new PipelineError(
         "validate-article",

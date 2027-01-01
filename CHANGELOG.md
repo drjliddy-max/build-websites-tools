@@ -4,6 +4,12 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
+- `blog-writer` (P0 EFileForMe reader-first learnings):
+  - Added deterministic anti-AI-slop gate (`antiSlop.js`, enabled by default on newly generated articles, configurable via `editorialStandard.antiSlop: false` if ever needed): blocks em-dashes (U+2014), spaced en-dashes (U+2013), and 20 curated AI-filler phrases outside code blocks, with typed bounded repair instructions in `generator.js`.
+  - Added opt-in structured reader-first blocks (`readerFirst.js`): `shortAnswer`, `faq`, `sources`, and human/caller-supplied `lastReviewed` (never requested from or accepted from model output to prevent date fabrication). Enforces HTTPS-only, non-placeholder, non-tracked, competitor-free, citation-host-compliant sources; emits `FAQPage` JSON-LD only when visible FAQ entries exist; leaves existing consumers byte-identical when not opted in.
+  - Added per-site `editorialStandard.internalLinkTargets` registration validation, prompt injection, and bounded repair (`missing-internal-link`).
+  - Existing published content is never re-validated or modified.
+
 ## [0.38.0] - 2026-12-10
 
 **BREAKING for generated articles only** (published posts are never re-checked). `validateArticle` now applies a reader-first editorial standard to every newly generated article on every site, with per-site configuration. Its findings are split into errors and advisories. An error goes through the existing correction pass; an article that still has an error is not published, so a lane's cadence can slip until its config fits its voice. An advisory never changes `ok`: it is returned in the new `warnings` array, recorded in the run's proof, and never sent to the model as a correction.
