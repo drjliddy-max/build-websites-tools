@@ -87,6 +87,95 @@ export function sectionWordTarget(minWords = BODY_MIN_WORDS, sections = MIN_H2_C
   return Math.ceil((minWords * 1.25) / (sections + 1));
 }
 
+/**
+ * Build the JSON response schema for a site. Existing sites that do not opt
+ * into `editorialStandard.structuredBlocks` receive ARTICLE_RESPONSE_SCHEMA
+ * verbatim. Sites that opt in add optional `shortAnswer`, `faq`, and/or
+ * `sources`. `lastReviewed` is never requested from the model so review dates
+ * cannot be fabricated.
+ */
+export function buildArticleResponseSchema(site) {
+  const blocks = resolveStandard(site ?? {}).structuredBlocks;
+  if (!blocks.shortAnswer && !blocks.faq && !blocks.sources) {
+    return ARTICLE_RESPONSE_SCHEMA;
+  }
+  const properties = { ...ARTICLE_RESPONSE_SCHEMA.properties };
+  const required = [...ARTICLE_RESPONSE_SCHEMA.required];
+  if (blocks.shortAnswer) {
+    properties.shortAnswer = {
+      type: "string",
+      description: "Concise direct answer (20-500 characters) that answers the reader's core question up front.",
+    };
+    required.push("shortAnswer");
+  }
+  if (blocks.faq) {
+    properties.faq = {
+      type: "array",
+      maxItems: 10,
+      description: "Optional frequently asked questions that match visible article content; omit or return [] if none fit naturally.",
+      items: {
+        type: "object",
+        properties: {
+          question: { type: "string" },
+          answer: { type: "string" },
+        },
+        required: ["question", "answer"],
+      },
+    };
+  }
+  if (blocks.sources) {
+    properties.sources = {
+      type: "array",
+      description: "Verified primary sources actually cited (never invent URLs, never use placeholder hosts).",
+      items: {
+        type: "object",
+        properties: {
+          org: { type: "string" },
+          label: { type: "string" },
+          url: { type: "string" },
+        },
+        required: ["org", "label", "url"],
+      },
+    };
+  }
+  return { type: "object", properties, required };
+}
+
+/**
+ * Per-site contextual internal-link instructions. Injected only when the site
+ * declares `editorialStandard.internalLinkTargets`.
+ */
+export function internalLinkPolicyLines(site) {
+  const targets = resolveStandard(site).internalLinkTargets;
+  if (targets.length === 0) return [];
+  const formatted = targets.map((t) => {
+    const note = [t.label, t.description].filter(Boolean).join(" - ");
+    return note ? `${t.path} (${note})` : t.path;
+  });
+  return [
+    `- include 1-2 natural contextual internal links using site-relative paths from this site's approved targets only: ${formatted.join("; ")}`,
+    "- do not invent paths that are not listed above",
+  ];
+}
+
+/**
+ * Structured reader-first prompt instructions when opted in.
+ */
+export function structuredBlockLines(site) {
+  const std = resolveStandard(site);
+  const lines = [];
+  if (std.structuredBlocks.shortAnswer) {
+    lines.push("- include `shortAnswer` (20-500 chars): a direct, plain-English answer up front");
+  }
+  if (std.structuredBlocks.faq) {
+    lines.push("- optionally include `faq` ([{\"question\":\"\",\"answer\":\"\"}]) only for real questions answered in the visible article; return [] if none fit");
+  }
+  if (std.structuredBlocks.sources || std.requireSources) {
+    lines.push("- include `sources` ([{\"org\":\"\",\"label\":\"\",\"url\":\"https://...\"}]) only for real, verified primary sources; never invent URLs or dates");
+  }
+  return lines;
+}
+
 /** Assemble markdown from the structured response. The generator owns the H2s. */
 export function assembleBody({ introduction, sections }) {
   const parts = [introduction.trim()];
@@ -221,9 +310,16 @@ export function buildPrompt({ site, keyword, supportingKeywords = [], occurrence
       : null,
     "- forbidden everywhere: cure, cures, guarantee, guaranteed, miracle, clinically proven, FDA approved",
     "- make no claim you cannot support; do not invent statistics, studies, names, or outcomes",
+    resolveStandard(site).antiSlop
+      ? "- no em-dashes, no spaced en-dashes, and no AI-filler phrases (write in plain, direct prose)"
+      : null,
     "",
     "LINKS. Checked; an article that breaks one of these is rejected:",
     ...linkPolicyLines(site),
+    ...internalLinkPolicyLines(site),
+    ...(structuredBlockLines(site).length > 0
+      ? ["", "READER-FIRST STRUCTURED FIELDS:", ...structuredBlockLines(site)]
+      : []),
     "",
     "READER VALUE. Reviewed, not a rejection rule; departures are reported with the article:",
     ...readerValueLines(site),
@@ -318,6 +414,28 @@ export const CORRECTION_INSTRUCTIONS = {
     "put an example address, URL or markup in a fenced code block (``` at the start of its own line, not indented, closed by ```), " +
     "or in `code` on a single line of its paragraph.",
   "editorial-scan-limit": () => "LENGTH: the body is far too long. Rewrite it within the stated word range.",
+  "em-dash": () =>
+    "STYLE: remove every em-dash (U+2014) from title, metaDescription, body, shortAnswer, and faq. Use commas, periods, colons, or parentheses.",
+  "en-dash-as-em": () =>
+    "STYLE: remove every spaced en-dash used as an em-dash. Use commas, periods, or parentheses.",
+  "ai-filler": (issue) =>
+    `STYLE: remove the AI-filler phrase "${detailText(issue.detail, "flagged phrase")}" and rewrite the sentence in plain, direct language.`,
+  "short-answer-invalid": () =>
+    "SHORT ANSWER: provide a concise, direct `shortAnswer` (20-500 characters) with no placeholder text or disallowed links.",
+  "faq-invalid": () =>
+    "FAQ: keep `faq` to at most 10 real question/answer pairs grounded in visible article content, each with a question (>=8 chars) and answer (>=20 chars).",
+  "source-invalid": () =>
+    "SOURCES: each source must include non-empty `org`, `label`, and a valid `https://` `url`. Never fabricate citations.",
+  "source-placeholder": (issue) =>
+    `SOURCES: remove placeholder source "${detailText(issue.detail, "flagged URL")}". Cite only real authoritative sources.`,
+  "source-not-https": (issue) =>
+    `SOURCES: replace non-HTTPS source "${detailText(issue.detail, "flagged URL")}" with an https:// primary source.`,
+  "sources-missing": () =>
+    "SOURCES: provide at least one verified primary source matching this site's allowed citation hosts.",
+  "last-reviewed-invalid": () =>
+    "REVIEW DATE: omit `lastReviewed` unless a valid non-future YYYY-MM-DD review date was explicitly provided.",
+  "missing-internal-link": (issue) =>
+    `INTERNAL LINKS: add 1-2 natural contextual site-relative links using only these approved targets: ${detailText(issue.detail, "the site's approved paths")}.`,
 };
 
 /**
@@ -657,11 +775,13 @@ export async function generateArticle({
   constraints,
   validate,
   maxAttempts = 3,
+  reviewedOn = null,
 }) {
   if (!provider || typeof provider.complete !== "function") {
     throw new GenerationError("A provider with complete() is required.");
   }
   const basePrompt = buildPrompt({ site, keyword, supportingKeywords, occurrence, history, constraints, plannedTopic });
+  const schema = buildArticleResponseSchema(site);
   const startedAt = new Date().toISOString();
   const attempts = [];
   let prompt = basePrompt;
@@ -669,7 +789,7 @@ export async function generateArticle({
   let lastIssues = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const parsed = parseModelJson(await provider.complete(prompt));
+    const parsed = parseModelJson(await provider.complete(prompt, { schema }));
     article = {
       title: parsed.title.trim(),
       // A scheduled URL is input identity, not a model-generated headline.
@@ -679,6 +799,13 @@ export async function generateArticle({
       imageQuery: parsed.imageQuery.trim(),
       keyword,
       supportingKeywords,
+      ...(typeof parsed.shortAnswer === "string" && parsed.shortAnswer.trim()
+        ? { shortAnswer: parsed.shortAnswer.trim() }
+        : {}),
+      ...(Array.isArray(parsed.faq) && parsed.faq.length > 0 ? { faq: parsed.faq } : {}),
+      ...(Array.isArray(parsed.sources) && parsed.sources.length > 0 ? { sources: parsed.sources } : {}),
+      // Human/caller-supplied review date only; model output is never trusted for lastReviewed.
+      ...(typeof reviewedOn === "string" && reviewedOn.trim() ? { lastReviewed: reviewedOn.trim() } : {}),
     };
 
     // No validator supplied means the caller validates; return the first draft.

@@ -4,6 +4,12 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
+- `blog-writer` (P0 EFileForMe reader-first learnings):
+  - Added deterministic anti-AI-slop gate (`antiSlop.js`, enabled by default on newly generated articles, configurable via `editorialStandard.antiSlop: false` if ever needed): blocks em-dashes (U+2014), spaced en-dashes (U+2013), and 20 curated AI-filler phrases outside code blocks, with typed bounded repair instructions in `generator.js`.
+  - Added opt-in structured reader-first blocks (`readerFirst.js`): `shortAnswer`, `faq`, `sources`, and human/caller-supplied `lastReviewed` (never requested from or accepted from model output to prevent date fabrication). Enforces HTTPS-only, non-placeholder, non-tracked, competitor-free, citation-host-compliant sources; emits `FAQPage` JSON-LD only when visible FAQ entries exist; leaves existing consumers byte-identical when not opted in.
+  - Added per-site `editorialStandard.internalLinkTargets` registration validation, prompt injection, and bounded repair (`missing-internal-link`).
+  - Existing published content is never re-validated or modified.
+
 ## [0.38.0] - 2027-01-01
 
 Release attestation for `v0.38.0` (includes PR #70 reader-first editorial standard, PR #71 cookieless purchase-attribution module, and PR #72 HTML-entity `<title>` decoding in `publicationEvidence.js`).

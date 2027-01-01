@@ -73,7 +73,16 @@ export const MAX_EDITORIAL_SCAN_CHARS = 200_000;
 
 /** Configuration keys a site may declare. Anything else is a typo and is refused at registration. */
 export const EDITORIAL_STANDARD_KEYS = Object.freeze([
-  "brandTerms", "maxPromotionalShare", "allowPromotionalOpening", "minTitleCoverage", "citationHosts", "competitorHosts",
+  "brandTerms",
+  "maxPromotionalShare",
+  "allowPromotionalOpening",
+  "minTitleCoverage",
+  "citationHosts",
+  "competitorHosts",
+  "antiSlop",
+  "requireSources",
+  "internalLinkTargets",
+  "structuredBlocks",
 ]);
 
 /** Words that carry no promise. A title's promise is in its other words. */
@@ -153,9 +162,29 @@ export function normalizeHost(value) {
     .replace(/^www\./, "");
 }
 
+function normalizeInternalTargets(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      if (typeof entry === "string") return { path: entry.trim(), label: null, description: null };
+      if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.path === "string") {
+        return {
+          path: entry.path.trim(),
+          label: typeof entry.label === "string" && entry.label.trim() ? entry.label.trim() : null,
+          description: typeof entry.description === "string" && entry.description.trim() ? entry.description.trim() : null,
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
 export function resolveStandard(site) {
   const cfg = site.contentContext?.editorialStandard ?? {};
   const declared = Array.isArray(cfg.brandTerms) && cfg.brandTerms.length > 0;
+  const blocks = cfg.structuredBlocks && typeof cfg.structuredBlocks === "object" && !Array.isArray(cfg.structuredBlocks)
+    ? cfg.structuredBlocks
+    : {};
   return {
     brandPatterns: brandTermsFor(site).map((t) => brandPattern(t, declared ? 1 : 4)).filter(Boolean),
     maxPromotionalShare: cfg.maxPromotionalShare ?? DEFAULT_MAX_PROMOTIONAL_SHARE,
@@ -163,6 +192,14 @@ export function resolveStandard(site) {
     minTitleCoverage: cfg.minTitleCoverage ?? DEFAULT_MIN_TITLE_COVERAGE,
     citationHosts: Array.isArray(cfg.citationHosts) ? cfg.citationHosts : null,
     competitorHosts: Array.isArray(cfg.competitorHosts) ? cfg.competitorHosts : [],
+    antiSlop: cfg.antiSlop !== false,
+    requireSources: cfg.requireSources === true,
+    internalLinkTargets: normalizeInternalTargets(cfg.internalLinkTargets),
+    structuredBlocks: {
+      shortAnswer: blocks.shortAnswer === true,
+      faq: blocks.faq === true,
+      sources: blocks.sources === true,
+    },
     siteHost: normalizeHost(site.domain),
   };
 }
@@ -743,6 +780,59 @@ export function editorialStandardError(cfg, domain) {
     const covered = competitors.find((k) => hostMatches(normalizeHost(c.replace(/^\./, "")), k));
     if (covered !== undefined) {
       return `editorialStandard.citationHosts entry "${c}" is entirely inside competitorHosts entry "${covered}"; no link to it could pass`;
+    }
+  }
+  if (cfg.antiSlop !== undefined && typeof cfg.antiSlop !== "boolean") {
+    return "editorialStandard.antiSlop must be a boolean";
+  }
+  if (cfg.requireSources !== undefined && typeof cfg.requireSources !== "boolean") {
+    return "editorialStandard.requireSources must be a boolean";
+  }
+  if (cfg.requireSources === true && Array.isArray(cfg.citationHosts) && cfg.citationHosts.length === 0) {
+    return "editorialStandard.requireSources cannot be true when citationHosts is empty (no external source could pass)";
+  }
+  if (cfg.structuredBlocks !== undefined) {
+    if (!cfg.structuredBlocks || typeof cfg.structuredBlocks !== "object" || Array.isArray(cfg.structuredBlocks)) {
+      return "editorialStandard.structuredBlocks must be an object";
+    }
+    const allowedBlocks = new Set(["shortAnswer", "faq", "sources"]);
+    for (const [k, v] of Object.entries(cfg.structuredBlocks)) {
+      if (!allowedBlocks.has(k)) {
+        return `editorialStandard.structuredBlocks has unsupported key "${k}"; allowed: shortAnswer, faq, sources`;
+      }
+      if (typeof v !== "boolean") {
+        return `editorialStandard.structuredBlocks.${k} must be a boolean`;
+      }
+    }
+  }
+  if (cfg.internalLinkTargets !== undefined) {
+    if (!Array.isArray(cfg.internalLinkTargets)) {
+      return "editorialStandard.internalLinkTargets must be an array of site-relative paths or { path, label?, description? } objects";
+    }
+    const seen = new Set();
+    for (const entry of cfg.internalLinkTargets) {
+      let p = null;
+      if (typeof entry === "string") {
+        p = entry.trim();
+      } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.path === "string") {
+        p = entry.path.trim();
+        if (entry.label !== undefined && (typeof entry.label !== "string" || !entry.label.trim())) {
+          return "editorialStandard.internalLinkTargets[].label must be a non-empty string";
+        }
+        if (entry.description !== undefined && (typeof entry.description !== "string" || !entry.description.trim())) {
+          return "editorialStandard.internalLinkTargets[].description must be a non-empty string";
+        }
+      } else {
+        return "editorialStandard.internalLinkTargets entries must be site-relative path strings or { path } objects";
+      }
+      if (!p || !/^\/(?!\/)[^\s()<>"'`\\?#]*$/.test(p)) {
+        return `editorialStandard.internalLinkTargets entry "${p ?? ""}" must be a clean site-relative path starting with "/" (no scheme, host, query, or whitespace)`;
+      }
+      const norm = p.replace(/\/+$/, "").toLowerCase() || "/";
+      if (seen.has(norm)) {
+        return `editorialStandard.internalLinkTargets contains duplicate path "${p}"`;
+      }
+      seen.add(norm);
     }
   }
   return null;
