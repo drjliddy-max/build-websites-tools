@@ -4,7 +4,12 @@ Get notified of major releases by subscribing at [siteclinic.io](https://sitecli
 
 ## [Unreleased]
 
-## [0.38.0] - 2026-12-10
+## [0.38.0] - 2027-01-01
+
+Release attestation for `v0.38.0` (includes PR #70 reader-first editorial standard, PR #71 cookieless purchase-attribution module, and PR #72 HTML-entity `<title>` decoding in `publicationEvidence.js`).
+
+- `blog-writer` (PR #72): `collectPublicationEvidence` in `publicationEvidence.js` decodes standard named and numeric HTML entities in rendered `<title>` elements in a single pass before identity comparison, preventing false `ARTICLE_IDENTITY_INVALID` live-verification failures on Next.js SSR-encoded apostrophes (`&#x27;`), ampersands (`&amp;`), and quotes (`&quot;`).
+- `purchase-attribution` (PR #71): new opt-in reusable cookieless purchase-attribution module exported at `build-websites-tools/purchase-attribution`.
 
 **BREAKING for generated articles only** (published posts are never re-checked). `validateArticle` now applies a reader-first editorial standard to every newly generated article on every site, with per-site configuration. Its findings are split into errors and advisories. An error goes through the existing correction pass; an article that still has an error is not published, so a lane's cadence can slip until its config fits its voice. An advisory never changes `ok`: it is returned in the new `warnings` array, recorded in the run's proof, and never sent to the model as a correction.
 
